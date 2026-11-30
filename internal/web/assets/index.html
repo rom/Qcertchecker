@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>qcertchecker</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>🔐</text></svg>">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">🔐</span>
+      <div class="brand-text">
+        <h1>qcertchecker</h1>
+        <p class="tagline">TLS &amp; SSH crypto inspector · certificate analyser · post-quantum readiness</p>
+      </div>
+      <div class="topbar-right">
+        <span id="version" class="version" title="Server version"></span>
+        <button type="button" id="theme-btn" class="theme-btn" title="Toggle light / dark theme" aria-label="Toggle light or dark theme">◐</button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button type="button" class="tab active" data-view="scan" role="tab" aria-selected="true" title="Scan TLS / SSH services">Scan services</button>
+    <button type="button" class="tab" data-view="files" role="tab" aria-selected="false" title="Analyse certificate, CSR and key files">Check files</button>
+    <button type="button" class="tab" data-view="history" role="tab" aria-selected="false" title="Previous scans and file checks">History</button>
+    <button type="button" class="tab" data-view="reference" role="tab" aria-selected="false" title="Legend, grades and post-quantum background">Reference</button>
+  </nav>
+
+  <main>
+    <!-- ============ Scan ============ -->
+    <div id="view-scan" class="view layout" role="tabpanel">
+      <section class="panel form-panel" aria-label="Scan configuration">
+        <h2>New scan</h2>
+        <form id="scan-form" autocomplete="off">
+          <label for="targets">Targets</label>
+          <textarea id="targets" rows="5" required title="One target per line or comma separated: host, host:port, IP, CIDR" placeholder="example.com&#10;example.com:8443&#10;ssh.example.org:22&#10;10.0.0.0/30&#10;smtp.example.com:587"></textarea>
+          <p class="hint">One per line or comma separated: host, host:port, IPv4/IPv6, CIDR.</p>
+
+          <label for="ports">Ports</label>
+          <input id="ports" type="text" placeholder="443,22" title="Ports to probe for targets without an explicit port">
+          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports</p>
+
+          <div class="grid2">
+            <div>
+              <label for="protocol">Protocol</label>
+              <select id="protocol" title="auto = detect TLS or SSH from the first bytes / port">
+                <option value="auto">auto-detect</option>
+                <option value="tls">TLS</option>
+                <option value="ssh">SSH</option>
+              </select>
+            </div>
+            <div>
+              <label for="starttls">STARTTLS</label>
+              <select id="starttls" title="Upgrade a plaintext protocol to TLS before the handshake; auto infers from the port (25/587 smtp, 143 imap, 110 pop3, 21 ftp, 5222 xmpp, 389 ldap, 5432 postgres)">
+                <option value="auto">auto (by port)</option>
+                <option value="none">none (direct TLS)</option>
+                <option value="smtp">SMTP</option>
+                <option value="imap">IMAP</option>
+                <option value="pop3">POP3</option>
+                <option value="ftp">FTP</option>
+                <option value="xmpp">XMPP</option>
+                <option value="ldap">LDAP</option>
+                <option value="postgres">PostgreSQL</option>
+              </select>
+            </div>
+          </div>
+
+          <label for="sni">SNI override</label>
+          <input id="sni" type="text" placeholder="(target host name)" title="Server name to send in the TLS SNI extension; blank = target host name">
+          <p class="hint">Useful when scanning by IP address.</p>
+
+          <div class="grid2">
+            <div>
+              <label for="mode">Mode</label>
+              <select id="mode" title="full = enumerate every cipher suite and group; quick = protocols, groups and certificates only">
+                <option value="full">full</option>
+                <option value="quick">quick</option>
+              </select>
+            </div>
+            <div>
+              <label for="timeout">Timeout (s)</label>
+              <input id="timeout" type="number" min="1" max="120" value="8" title="Per-connection timeout in seconds">
+            </div>
+          </div>
+          <p class="hint" id="mode-hint">full = enumerate every cipher suite &amp; group; quick = protocols, groups, certificates only.</p>
+
+          <div class="btn-row">
+            <button type="submit" id="scan-btn" class="primary" title="Start the scan">Start scan</button>
+            <button type="button" id="cancel-btn" class="secondary hidden" title="Stop the scan; results collected so far are kept">Cancel</button>
+          </div>
+          <span id="scan-status" class="status" role="status" aria-live="polite"></span>
+        </form>
+      </section>
+
+      <section class="panel results-panel" aria-label="Scan results">
+        <div class="results-head">
+          <h2>Results</h2>
+          <div id="scan-downloads" class="downloads hidden"></div>
+        </div>
+        <div id="scan-progress" class="progress hidden">
+          <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill"></div></div>
+          <div class="progress-text"></div>
+          <details class="log-details">
+            <summary>Live log</summary>
+            <div class="progress-log" aria-live="off"></div>
+          </details>
+        </div>
+        <div id="scan-error" class="scan-error hidden" role="alert"></div>
+        <div id="scan-results" class="results"><p class="empty">No scan yet. Enter targets and press <em>Start scan</em>.</p></div>
+      </section>
+    </div>
+
+    <!-- ============ Files ============ -->
+    <div id="view-files" class="view layout hidden" role="tabpanel">
+      <section class="panel form-panel" aria-label="File input">
+        <h2>Check files</h2>
+        <form id="files-form">
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" title="Drop files here or press Enter to choose files" aria-label="Drop files here or press Enter to choose files">
+            <div class="dz-icon" aria-hidden="true">📄</div>
+            <div><strong>Drop files here</strong> or <span class="linklike">choose files…</span></div>
+            <div class="hint dz-hint">.pem .crt .cer .der .p7b .p7c .csr .key .pub .p12 .pfx known_hosts authorized_keys …</div>
+          </div>
+          <input type="file" id="file-input" multiple hidden>
+          <ul id="file-list" class="file-list"></ul>
+          <button type="button" id="file-clear" class="link-btn hidden">clear files</button>
+
+          <label for="pem" class="mt">Paste PEM / SSH key text</label>
+          <textarea id="pem" rows="8" placeholder="-----BEGIN CERTIFICATE-----&#10;MIID...&#10;-----END CERTIFICATE-----&#10;&#10;ssh-ed25519 AAAAC3Nza... user@host" title="Paste one or more PEM blocks, OpenSSH public keys, known_hosts or authorized_keys lines"></textarea>
+          <p class="hint">PEM blocks, OpenSSH public keys / certificates, known_hosts and authorized_keys lines.</p>
+          <button type="submit" id="files-btn" class="primary">Analyse</button>
+          <span id="files-status" class="status" role="status" aria-live="polite"></span>
+        </form>
+      </section>
+      <section class="panel results-panel" aria-label="File results">
+        <div class="results-head">
+          <h2>Results</h2>
+          <div id="files-downloads" class="downloads hidden"></div>
+        </div>
+        <div id="files-error" class="scan-error hidden" role="alert"></div>
+        <div id="files-results" class="results"><p class="empty">Add files or paste text, then press <em>Analyse</em>.</p></div>
+      </section>
+    </div>
+
+    <!-- ============ History ============ -->
+    <div id="view-history" class="view layout hidden" role="tabpanel">
+      <section class="panel form-panel" aria-label="History list">
+        <div class="results-head">
+          <h2>History</h2>
+          <button type="button" id="history-refresh" class="link-btn" title="Reload the history list">refresh</button>
+        </div>
+        <ul id="history-list" class="history-list"><li class="empty">Loading…</li></ul>
+      </section>
+      <section class="panel results-panel" aria-label="History result">
+        <div class="results-head">
+          <h2 id="history-title">Result</h2>
+          <div id="history-downloads" class="downloads hidden"></div>
+        </div>
+        <div id="history-error" class="scan-error hidden" role="alert"></div>
+        <div id="history-results" class="results"><p class="empty">Select an entry on the left.</p></div>
+      </section>
+    </div>
+
+    <!-- ============ Reference ============ -->
+    <div id="view-reference" class="view hidden" role="tabpanel">
+      <div class="ref-grid">
+        <section class="panel">
+          <h2>Grades</h2>
+          <table class="tbl ref-tbl">
+            <tbody>
+              <tr><td><span class="grade grade-Aplus">A+</span></td><td>No issues and a post-quantum (hybrid) key exchange is offered.</td></tr>
+              <tr><td><span class="grade grade-A">A</span></td><td>No issues beyond informational notes.</td></tr>
+              <tr><td><span class="grade grade-B">B</span></td><td>Worst finding is <span class="sev sev-medium">medium</span>.</td></tr>
+              <tr><td><span class="grade grade-C">C</span></td><td>Worst finding is <span class="sev sev-high">high</span>.</td></tr>
+              <tr><td><span class="grade grade-F">F</span></td><td>At least one <span class="sev sev-critical">critical</span> finding (e.g. expired or untrusted certificate, SSLv2/v3, broken ciphers).</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel">
+          <h2>Severities</h2>
+          <table class="tbl ref-tbl">
+            <tbody>
+              <tr><td><span class="sev sev-critical">critical</span></td><td>Broken today: exploitable or makes the connection untrustworthy.</td></tr>
+              <tr><td><span class="sev sev-high">high</span></td><td>Serious weakness; fix soon.</td></tr>
+              <tr><td><span class="sev sev-medium">medium</span></td><td>Weak or outdated configuration; plan a fix.</td></tr>
+              <tr><td><span class="sev sev-low">low</span></td><td>Minor hardening opportunity.</td></tr>
+              <tr><td><span class="sev sev-info">info</span></td><td>Observation, no action needed (includes quantum notes).</td></tr>
+              <tr><td><span class="sev sev-ok">ok</span></td><td>Positive check (good practice confirmed).</td></tr>
+            </tbody>
+          </table>
+          <h3>Strength ratings</h3>
+          <table class="tbl ref-tbl">
+            <tbody>
+              <tr><td><span class="str str-strong">strong</span></td><td>Modern and recommended (AEAD, forward secrecy, ≥128-bit security).</td></tr>
+              <tr><td><span class="str str-acceptable">acceptable</span></td><td>Still safe, but not best practice (e.g. CBC with PFS, SHA-1 HMAC).</td></tr>
+              <tr><td><span class="str str-weak">weak</span></td><td>Deprecated; disable when clients allow (no PFS, 3DES, small groups).</td></tr>
+              <tr><td><span class="str str-insecure">insecure</span></td><td>Broken: RC4, NULL, EXPORT, DES, MD5, anonymous key exchange.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel">
+          <h2>Quantum readiness</h2>
+          <p>A large enough quantum computer running Shor's algorithm breaks RSA, finite-field Diffie-Hellman and elliptic-curve cryptography. Symmetric ciphers and hashes (AES-256, SHA-384) remain fine.</p>
+          <p class="legend-row">
+            <span class="qpill q-post-quantum">post-quantum</span>
+            <span class="qpill q-pq-hybrid">pq-hybrid</span>
+            <span class="qpill q-quantum-vulnerable">quantum-vulnerable</span>
+          </p>
+          <h3>Key exchange: harvest now, decrypt later</h3>
+          <p>An attacker can record encrypted traffic today and decrypt it once a quantum computer exists. Only a post-quantum key exchange protects that traffic, which is why key exchange is the urgent part.</p>
+          <ul>
+            <li><strong>TLS 1.3 hybrid groups</strong> combine a classical curve with ML-KEM (FIPS 203): <code>X25519MLKEM768</code> (widely deployed in browsers), <code>SecP256r1MLKEM768</code> and <code>SecP384r1MLKEM1024</code>. They are secure as long as either half holds.</li>
+            <li><strong>SSH</strong>: <code>mlkem768x25519-sha256</code> (OpenSSH 9.9+, default from 10.0) and <code>sntrup761x25519-sha512</code> (also <code>@openssh.com</code>; default since OpenSSH 9.0).</li>
+          </ul>
+          <h3>Authentication</h3>
+          <p>Signatures only need to resist a quantum computer at the moment of the connection, so migrating certificates is less urgent. Post-quantum signature schemes are <strong>ML-DSA</strong> (FIPS 204, Dilithium), <strong>SLH-DSA</strong> (FIPS 205, SPHINCS+) and <strong>composite</strong> certificates that pair ML-DSA with RSA or ECDSA. Public WebPKI support is still emerging; private PKIs can adopt them sooner.</p>
+        </section>
+
+        <section class="panel">
+          <h2>Protocol versions</h2>
+          <table class="tbl ref-tbl">
+            <tbody>
+              <tr><td><span class="proto proto-bad">SSLv2</span> <span class="proto proto-bad">SSLv3</span></td><td>Broken (DROWN, POODLE). Must be disabled.</td></tr>
+              <tr><td><span class="proto proto-warn">TLS 1.0</span> <span class="proto proto-warn">TLS 1.1</span></td><td>Deprecated by RFC 8996 (2021). Disable unless legacy clients absolutely require them.</td></tr>
+              <tr><td><span class="proto proto-good">TLS 1.2</span></td><td>Fine with ECDHE + AEAD suites (AES-GCM, ChaCha20-Poly1305). No post-quantum key exchange.</td></tr>
+              <tr><td><span class="proto proto-good">TLS 1.3</span></td><td>Recommended. Always forward secret; the only version with hybrid ML-KEM groups.</td></tr>
+            </tbody>
+          </table>
+          <h3>Certificates</h3>
+          <ul>
+            <li>RSA ≥ 2048 bits (3072 for long-lived keys); ECDSA P-256/P-384 or Ed25519.</li>
+            <li>Signatures with SHA-256 or better; SHA-1 and MD5 signatures are rejected by clients.</li>
+            <li>Public TLS certificates are limited to 398 days today and are shrinking (200 days from March 2026, 47 days by 2029).</li>
+            <li>Serve the full chain (leaf + intermediates, not the root) and make sure the leaf covers the host name in its SANs.</li>
+          </ul>
+          <h3>SSH</h3>
+          <ul>
+            <li>Prefer <code>ssh-ed25519</code> host keys, <code>chacha20-poly1305@openssh.com</code> / AES-GCM ciphers and ETM MACs.</li>
+            <li>Strict KEX (<code>kex-strict-s-v00@openssh.com</code>) mitigates the Terrapin attack (CVE-2023-48795).</li>
+            <li>Avoid <code>diffie-hellman-group1-sha1</code>, <code>ssh-dss</code>, CBC ciphers and <code>hmac-md5</code>.</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>qcertchecker · scan only systems you are authorised to test.</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

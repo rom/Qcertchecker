@@ -1,0 +1,427 @@
+// Package web provides the browser GUI: a single-page frontend plus a JSON
+// API that drives the same scanner and file analyser the CLI uses.
+package web
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rom/qcertchecker/internal/certfile"
+	"github.com/rom/qcertchecker/internal/certinfo"
+	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/report"
+	"github.com/rom/qcertchecker/internal/scanner"
+	"github.com/rom/qcertchecker/internal/version"
+)
+
+//go:embed assets
+var assets embed.FS
+
+const (
+	maxUploadBytes = 32 << 20
+	maxLogLines    = 2000
+)
+
+// job is a scan or file analysis retained in memory.
+type job struct {
+	mu      sync.Mutex
+	ID      string
+	Kind    string // "scan" | "files"
+	At      time.Time
+	Status  string // running | done | error | cancelled
+	Done    int
+	Total   int
+	Log     []string
+	Err     string
+	Result  *model.ScanResult
+	cancel  context.CancelFunc
+	summary string
+}
+
+type jobView struct {
+	ID     string            `json:"id"`
+	Kind   string            `json:"kind"`
+	At     time.Time         `json:"at"`
+	Status string            `json:"status"`
+	Done   int               `json:"done"`
+	Total  int               `json:"total"`
+	Log    []string          `json:"log,omitempty"`
+	Error  string            `json:"error,omitempty"`
+	Result *model.ScanResult `json:"result,omitempty"`
+}
+
+// Server hosts the GUI and API.
+type Server struct {
+	// MaxTargets caps the number of endpoints one GUI scan may expand to.
+	MaxTargets int
+	// HistoryMax caps retained jobs.
+	HistoryMax int
+	// ScanConfig is applied to every scan (tests inject a dialer).
+	ScanConfig scanner.Config
+
+	authUser, authPass string
+
+	mu   sync.Mutex
+	seq  int
+	jobs []*job // newest first
+}
+
+// NewServer creates a server with sensible limits.
+func NewServer() *Server {
+	return &Server{MaxTargets: 1024, HistoryMax: 50}
+}
+
+// SetAuth enables HTTP Basic authentication.
+func (s *Server) SetAuth(user, pass string) { s.authUser, s.authPass = user, pass }
+
+// Handler returns the HTTP handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	sub, _ := fs.Sub(assets, "assets")
+	mux.HandleFunc("POST /api/scan", s.handleScan)
+	mux.HandleFunc("GET /api/jobs/{id}", s.handleJob)
+	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancel)
+	mux.HandleFunc("POST /api/files", s.handleFiles)
+	mux.HandleFunc("GET /api/history", s.handleHistory)
+	mux.HandleFunc("GET /api/download", s.handleDownload)
+	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"version": version.String()})
+	})
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown API endpoint or method: " + r.Method + " " + r.URL.Path})
+	})
+	mux.Handle("/", http.FileServer(http.FS(sub)))
+	return s.security(s.auth(mux))
+}
+
+func (s *Server) security(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) auth(next http.Handler) http.Handler {
+	if s.authUser == "" && s.authPass == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(s.authUser)) != 1 ||
+			subtle.ConstantTimeCompare([]byte(p), []byte(s.authPass)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="qcertchecker"`)
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func errJSON(w http.ResponseWriter, code int, format string, a ...any) {
+	writeJSON(w, code, map[string]string{"error": fmt.Sprintf(format, a...)})
+}
+
+func (s *Server) newJob(kind string) *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq++
+	prefix := "s"
+	if kind == "files" {
+		prefix = "f"
+	}
+	j := &job{ID: prefix + strconv.Itoa(s.seq), Kind: kind, At: time.Now().UTC(), Status: "running"}
+	s.jobs = append([]*job{j}, s.jobs...)
+	// Evict the oldest finished jobs beyond the cap.
+	for len(s.jobs) > s.HistoryMax {
+		idx := -1
+		for i := len(s.jobs) - 1; i >= 0; i-- {
+			if s.jobs[i].status() != "running" {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		s.jobs = append(s.jobs[:idx], s.jobs[idx+1:]...)
+	}
+	return j
+}
+
+func (j *job) status() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.Status
+}
+
+func (s *Server) find(id string) *job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, j := range s.jobs {
+		if j.ID == id {
+			return j
+		}
+	}
+	return nil
+}
+
+type scanRequest struct {
+	Targets    string `json:"targets"`
+	Ports      string `json:"ports"`
+	Protocol   string `json:"protocol"`
+	StartTLS   string `json:"starttls"`
+	SNI        string `json:"sni"`
+	Mode       string `json:"mode"`
+	TimeoutSec int    `json:"timeoutSec"`
+}
+
+func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
+	var req scanRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		errJSON(w, http.StatusBadRequest, "invalid JSON: %v", err)
+		return
+	}
+	cfg := s.ScanConfig
+	cfg.Targets = []string{req.Targets}
+	cfg.Ports = req.Ports
+	cfg.Protocol = req.Protocol
+	cfg.StartTLS = req.StartTLS
+	cfg.SNI = strings.TrimSpace(req.SNI)
+	cfg.Quick = req.Mode == "quick"
+	if req.TimeoutSec > 0 && req.TimeoutSec <= 120 {
+		cfg.Timeout = time.Duration(req.TimeoutSec) * time.Second
+	}
+	switch cfg.Protocol {
+	case "", "auto", "tls", "ssh":
+	default:
+		errJSON(w, http.StatusBadRequest, "protocol must be auto, tls or ssh")
+		return
+	}
+	cfg.MaxHosts = s.MaxTargets
+	jobs, err := scanner.Plan(cfg)
+	if err != nil {
+		errJSON(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if len(jobs) > s.MaxTargets {
+		errJSON(w, http.StatusBadRequest, "scan expands to %d endpoints (limit %d)", len(jobs), s.MaxTargets)
+		return
+	}
+	j := s.newJob("scan")
+	j.Total = len(jobs)
+	j.summary = summarizeTargets(req.Targets)
+	ctx, cancel := context.WithCancel(context.Background())
+	j.cancel = cancel
+	partial := &model.ScanResult{Tool: version.Name, Version: version.Version, Started: time.Now().UTC(), Targets: cfg.Targets}
+	j.Result = partial
+	go func() {
+		defer cancel()
+		res, err := scanner.Run(ctx, cfg, scanner.Progress{
+			OnLog: func(l string) {
+				j.mu.Lock()
+				if len(j.Log) < maxLogLines {
+					j.Log = append(j.Log, time.Now().Format("15:04:05")+" "+l)
+				}
+				j.mu.Unlock()
+			},
+			OnDone: func(sr model.ServiceResult) {
+				j.mu.Lock()
+				j.Done++
+				cp := *j.Result
+				cp.Services = append(append([]model.ServiceResult(nil), cp.Services...), sr)
+				j.Result = &cp
+				j.mu.Unlock()
+			},
+		})
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		if res != nil {
+			j.Result = res
+		}
+		switch {
+		case ctx.Err() != nil:
+			j.Status = "cancelled"
+		case err != nil:
+			j.Status, j.Err = "error", err.Error()
+		default:
+			j.Status = "done"
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]string{"id": j.ID})
+}
+
+func summarizeTargets(t string) string {
+	f := strings.Fields(strings.ReplaceAll(t, ",", " "))
+	if len(f) == 0 {
+		return ""
+	}
+	if len(f) > 3 {
+		return strings.Join(f[:3], ", ") + fmt.Sprintf(" +%d more", len(f)-3)
+	}
+	return strings.Join(f, ", ")
+}
+
+func (j *job) view(withLog bool) jobView {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	v := jobView{ID: j.ID, Kind: j.Kind, At: j.At, Status: j.Status, Done: j.Done, Total: j.Total, Error: j.Err, Result: j.Result}
+	if withLog {
+		v.Log = append([]string(nil), j.Log...)
+	}
+	return v
+}
+
+func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
+	j := s.find(r.PathValue("id"))
+	if j == nil {
+		errJSON(w, http.StatusNotFound, "no such job")
+		return
+	}
+	writeJSON(w, http.StatusOK, j.view(true))
+}
+
+func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
+	j := s.find(r.PathValue("id"))
+	if j == nil {
+		errJSON(w, http.StatusNotFound, "no such job")
+		return
+	}
+	if j.cancel != nil {
+		j.cancel()
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		errJSON(w, http.StatusBadRequest, "upload: %v", err)
+		return
+	}
+	res := &model.ScanResult{Tool: version.Name, Version: version.Version, Started: time.Now().UTC()}
+	opts := certinfo.Options{Now: s.ScanConfig.Now}
+	var names []string
+	if r.MultipartForm != nil {
+		for _, fh := range r.MultipartForm.File["files"] {
+			f, err := fh.Open()
+			if err != nil {
+				res.Files = append(res.Files, model.FileResult{Name: fh.Filename, Errors: []string{err.Error()}})
+				continue
+			}
+			data, err := io.ReadAll(io.LimitReader(f, certfile.MaxSize+1))
+			f.Close()
+			if err != nil {
+				res.Files = append(res.Files, model.FileResult{Name: fh.Filename, Errors: []string{err.Error()}})
+				continue
+			}
+			res.Files = append(res.Files, certfile.Analyze(fh.Filename, data, opts))
+			names = append(names, fh.Filename)
+		}
+	}
+	if p := r.FormValue("pem"); strings.TrimSpace(p) != "" {
+		res.Files = append(res.Files, certfile.Analyze("pasted text", []byte(p), opts))
+		names = append(names, "pasted text")
+	}
+	if len(res.Files) == 0 {
+		errJSON(w, http.StatusBadRequest, "no files uploaded and no text pasted")
+		return
+	}
+	res.Finished = time.Now().UTC()
+	j := s.newJob("files")
+	j.mu.Lock()
+	j.Status, j.Result, j.Total, j.Done = "done", res, len(res.Files), len(res.Files)
+	j.summary = summarizeTargets(strings.Join(names, ","))
+	j.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"id": j.ID, "result": res})
+}
+
+func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	list := append([]*job(nil), s.jobs...)
+	s.mu.Unlock()
+	type item struct {
+		ID      string    `json:"id"`
+		Kind    string    `json:"kind"`
+		At      time.Time `json:"at"`
+		Status  string    `json:"status"`
+		Summary string    `json:"summary"`
+	}
+	out := []item{}
+	for _, j := range list {
+		j.mu.Lock()
+		sum := j.summary
+		if j.Result != nil {
+			grades := map[string]int{}
+			for _, sv := range j.Result.Services {
+				if sv.Grade != "" {
+					grades[sv.Grade]++
+				}
+			}
+			var gs []string
+			for g, n := range grades {
+				gs = append(gs, fmt.Sprintf("%s×%d", g, n))
+			}
+			sort.Strings(gs)
+			if len(gs) > 0 {
+				sum += " — " + strings.Join(gs, " ")
+			}
+		}
+		out = append(out, item{j.ID, j.Kind, j.At, j.Status, sum})
+		j.mu.Unlock()
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	j := s.find(r.URL.Query().Get("id"))
+	if j == nil {
+		errJSON(w, http.StatusNotFound, "no such job")
+		return
+	}
+	format := r.URL.Query().Get("format")
+	if format == "txt" {
+		format = "text"
+	}
+	j.mu.Lock()
+	res := j.Result
+	j.mu.Unlock()
+	if res == nil {
+		errJSON(w, http.StatusConflict, "job has no result yet")
+		return
+	}
+	ok := false
+	for _, f := range report.Formats {
+		if f == format {
+			ok = true
+		}
+	}
+	if !ok {
+		errJSON(w, http.StatusBadRequest, "format must be one of %s", strings.Join(report.Formats, ", "))
+		return
+	}
+	ct, ext := report.ContentType(format)
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="qcertchecker-%s.%s"`, j.ID, ext))
+	report.Write(w, res, format, false)
+}

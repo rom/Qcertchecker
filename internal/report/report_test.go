@@ -1,0 +1,78 @@
+package report
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rom/qcertchecker/internal/model"
+)
+
+func sample() *model.ScanResult {
+	days := 12
+	na := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	tr := false
+	cert := model.CertInfo{Kind: "x509-certificate", Subject: "CN=<script>x</script>", KeyAlgorithm: "RSA", KeyBits: 2048, KeyQuantum: model.QuantumVulnerable,
+		NotAfter: &na, DaysLeft: &days, FingerprintSHA256: "AA:BB", Findings: []model.Finding{{Severity: model.SevMedium, Category: "certificate", Title: "Expires soon"}}}
+	return &model.ScanResult{Tool: "qcertchecker", Version: "test", Started: time.Unix(0, 0).UTC(), Targets: []string{"example.com"},
+		Services: []model.ServiceResult{
+			{Host: "example.com", Port: 443, Protocol: "tls", Grade: "B", Duration: "1s",
+				Quantum:  &model.QuantumSummary{KeyExchange: model.QuantumHybrid, Authentication: model.QuantumVulnerable, Verdict: "ok"},
+				Findings: []model.Finding{{Severity: model.SevMedium, Category: "protocol", Title: "TLS 1.0 supported"}},
+				TLS: &model.TLSResult{Protocols: []model.ProtocolSupport{{Name: "TLS 1.0", Version: 0x0301, Supported: true}, {Name: "TLS 1.3", Version: 0x0304, Supported: true}},
+					CipherSuites: []model.CipherSuite{{Protocol: "TLS 1.3", Name: "TLS_AES_128_GCM_SHA256", Strength: "strong", PFS: true}},
+					Groups:       []model.Group{{Name: "X25519MLKEM768", Quantum: model.QuantumHybrid, Strength: "strong"}},
+					ServerOrder:  map[string]bool{"TLS 1.0": true}, ChainTrusted: &tr, ChainError: "unknown authority",
+					Chains: [][]model.CertInfo{{cert}}}},
+			{Host: "ssh.example.com", Port: 22, Protocol: "ssh", Grade: "A",
+				SSH: &model.SSHResult{Banner: "SSH-2.0-OpenSSH_9.9", KexAlgorithms: []model.SSHAlgorithm{{Name: "mlkem768x25519-sha256", Strength: "strong", Quantum: model.QuantumHybrid}}, HostKeys: []model.CertInfo{{Kind: "ssh-public-key", KeyAlgorithm: "Ed25519"}}}},
+			{Host: "down.example.com", Port: 443, Protocol: "closed", Error: "connection refused"},
+		},
+		Files: []model.FileResult{{Name: "a.pem", Size: 10, Format: "PEM", Items: []model.CertInfo{cert}, Errors: []string{"bad block"}}},
+	}
+}
+
+func TestAllFormats(t *testing.T) {
+	r := sample()
+	for _, f := range Formats {
+		var b bytes.Buffer
+		if err := Write(&b, r, f, f == "text"); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		out := b.String()
+		if len(out) < 100 {
+			t.Fatalf("%s: output too short", f)
+		}
+		switch f {
+		case "json":
+			var back model.ScanResult
+			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 3 {
+				t.Fatalf("json roundtrip: %v", err)
+			}
+		case "html":
+			if strings.Contains(out, "<script>x</script>") {
+				t.Fatal("html not escaped")
+			}
+			if !strings.Contains(out, "X25519MLKEM768") || !strings.Contains(out, "mlkem768x25519-sha256") {
+				t.Fatal("html missing content")
+			}
+		case "pdf":
+			if !strings.HasPrefix(out, "%PDF-") {
+				t.Fatal("not a pdf")
+			}
+		case "csv":
+			if !strings.Contains(out, "TLS 1.0 supported") || !strings.Contains(out, "a.pem#1") {
+				t.Fatal("csv content")
+			}
+		case "md":
+			if !strings.Contains(out, "| example.com:443 | tls | B |") {
+				t.Fatalf("md summary:\n%s", out)
+			}
+		}
+	}
+	if err := Write(&bytes.Buffer{}, r, "nope", false); err == nil {
+		t.Fatal("unknown format accepted")
+	}
+}
