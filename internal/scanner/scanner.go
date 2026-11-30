@@ -1,0 +1,399 @@
+// Package scanner orchestrates a run: it expands targets and ports, detects
+// whether each endpoint speaks TLS, STARTTLS or SSH, runs the matching
+// prober concurrently and assesses the results.
+package scanner
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/portspec"
+	"github.com/rom/qcertchecker/internal/sshscan"
+	"github.com/rom/qcertchecker/internal/target"
+	"github.com/rom/qcertchecker/internal/tlsscan"
+	"github.com/rom/qcertchecker/internal/version"
+)
+
+// Config describes a scan.
+type Config struct {
+	Targets []string
+	// Ports is a port spec ("443,22", "8000-8010", "common"); empty means
+	// portspec.DefaultPorts unless a target carries its own port.
+	Ports string
+	// Protocol forces "tls" or "ssh"; "" or "auto" detects.
+	Protocol string
+	// StartTLS forces a dialect, "none" disables, "" / "auto" infers from port.
+	StartTLS    string
+	SNI         string
+	Quick       bool
+	Timeout     time.Duration
+	Concurrency int
+	MaxHosts    int
+	// Now overrides the clock for certificate checks (tests).
+	Now time.Time
+	// Dial overrides the network dialer (tests).
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// Job is one endpoint to scan.
+type Job struct {
+	Input string
+	Host  string
+	Port  int
+	// Proto/StartTLS hints derived from the target spec.
+	Proto string
+}
+
+// Progress receives events while scanning.
+type Progress struct {
+	OnStart func(total int)
+	OnLog   func(line string)
+	OnDone  func(r model.ServiceResult)
+}
+
+// Plan expands the configuration into jobs.
+func Plan(cfg Config) ([]Job, error) {
+	var defPorts []int
+	switch strings.ToLower(strings.TrimSpace(cfg.Ports)) {
+	case "":
+		defPorts = portspec.DefaultPorts
+	case "common":
+		defPorts = portspec.CommonPorts
+	default:
+		p, err := portspec.Parse(cfg.Ports)
+		if err != nil {
+			return nil, err
+		}
+		defPorts = p
+	}
+	var jobs []Job
+	seen := map[string]bool{}
+	for _, raw := range cfg.Targets {
+		for _, spec := range splitTargets(raw) {
+			host, ports, proto, err := parseHostPort(spec)
+			if err != nil {
+				return nil, err
+			}
+			eps, err := target.Expand(host, target.ExpandOptions{MaxHosts: cfg.MaxHosts})
+			if err != nil {
+				return nil, fmt.Errorf("target %q: %w", spec, err)
+			}
+			for _, ep := range eps {
+				ps := ports
+				if len(ep.Ports) > 0 {
+					ps = ep.Ports
+				}
+				if len(ps) == 0 {
+					ps = defPorts
+					if ep.Scheme == "https" {
+						ps = []int{443}
+					}
+				}
+				pr := proto
+				if ep.Scheme == "ssh" || ep.Scheme == "sftp" {
+					pr = "ssh"
+				}
+				for _, p := range ps {
+					k := ep.Host + "|" + strconv.Itoa(p)
+					if seen[k] {
+						continue
+					}
+					seen[k] = true
+					jobs = append(jobs, Job{Input: spec, Host: ep.Host, Port: p, Proto: pr})
+				}
+			}
+		}
+	}
+	if len(jobs) == 0 {
+		return nil, fmt.Errorf("no targets")
+	}
+	return jobs, nil
+}
+
+func splitTargets(s string) []string {
+	f := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' || r == ' ' || r == '\t' })
+	var out []string
+	for _, x := range f {
+		if x = strings.TrimSpace(x); x != "" && !strings.HasPrefix(x, "#") {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// parseHostPort accepts host, host:port, [v6]:port, scheme://host[:port]
+// and leaves ranges/CIDRs for target.Expand.
+func parseHostPort(spec string) (string, []int, string, error) {
+	if strings.Contains(spec, "://") {
+		scheme := strings.ToLower(spec[:strings.Index(spec, "://")])
+		proto := ""
+		def := 0
+		switch scheme {
+		case "ssh", "sftp":
+			proto, def = "ssh", 22
+		case "https":
+			def = 443
+		case "smtps":
+			def = 465
+		case "imaps":
+			def = 993
+		case "pop3s":
+			def = 995
+		case "ldaps":
+			def = 636
+		case "smtp":
+			def = 25
+		}
+		rest := spec[strings.Index(spec, "://")+3:]
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			rest = rest[:i]
+		}
+		if i := strings.LastIndex(rest, "@"); i >= 0 {
+			rest = rest[i+1:]
+		}
+		h, p, _, err := parseHostPort(rest)
+		if err != nil {
+			return "", nil, "", err
+		}
+		if len(p) == 0 && def != 0 {
+			p = []int{def}
+		}
+		return h, p, proto, nil
+	}
+	if strings.HasPrefix(spec, "[") {
+		end := strings.Index(spec, "]")
+		if end < 0 {
+			return "", nil, "", fmt.Errorf("bad IPv6 target %q", spec)
+		}
+		host := spec[1:end]
+		if rest := spec[end+1:]; strings.HasPrefix(rest, ":") {
+			p, err := portspec.Parse(rest[1:])
+			return host, p, "", err
+		}
+		return host, nil, "", nil
+	}
+	if strings.Count(spec, ":") == 1 && !strings.Contains(spec, "/") {
+		i := strings.LastIndex(spec, ":")
+		p, err := portspec.Parse(spec[i+1:])
+		if err != nil {
+			return "", nil, "", fmt.Errorf("target %q: %w", spec, err)
+		}
+		return spec[:i], p, "", nil
+	}
+	return spec, nil, "", nil
+}
+
+// Run executes the scan. Results are returned in job order.
+func Run(ctx context.Context, cfg Config, prog Progress) (*model.ScanResult, error) {
+	jobs, err := Plan(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Concurrency <= 0 {
+		cfg.Concurrency = 8
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 8 * time.Second
+	}
+	res := &model.ScanResult{Tool: version.Name, Version: version.Version, Started: time.Now().UTC(), Targets: cfg.Targets}
+	if prog.OnStart != nil {
+		prog.OnStart(len(jobs))
+	}
+	out := make([]model.ServiceResult, len(jobs))
+	sem := make(chan struct{}, cfg.Concurrency)
+	var wg sync.WaitGroup
+	for i, j := range jobs {
+		wg.Add(1)
+		go func(i int, j Job) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				out[i] = model.ServiceResult{Target: j.Input, Host: j.Host, Port: j.Port, Protocol: "unknown", Error: "cancelled"}
+				return
+			}
+			defer func() { <-sem }()
+			out[i] = ScanOne(ctx, cfg, j, prog.OnLog)
+			if prog.OnDone != nil {
+				prog.OnDone(out[i])
+			}
+		}(i, j)
+	}
+	wg.Wait()
+	res.Services = out
+	res.Finished = time.Now().UTC()
+	return res, ctx.Err()
+}
+
+// ScanOne scans a single endpoint.
+func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model.ServiceResult) {
+	start := time.Now()
+	r = model.ServiceResult{Target: j.Input, Host: j.Host, Port: j.Port, Started: start.UTC()}
+	hp := net.JoinHostPort(j.Host, strconv.Itoa(j.Port))
+	log := func(s string) {
+		if logf != nil {
+			logf(hp + " " + s)
+		}
+	}
+	defer func() { r.Duration = time.Since(start).Round(time.Millisecond).String() }()
+
+	// Resolve once so every probe hits the same address.
+	ip := ""
+	if net.ParseIP(j.Host) == nil && cfg.Dial == nil {
+		rctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+		addrs, err := net.DefaultResolver.LookupHost(rctx, j.Host)
+		cancel()
+		if err != nil {
+			r.Protocol, r.Error = "unknown", "DNS: "+err.Error()
+			log(r.Error)
+			return r
+		}
+		ip = addrs[0]
+		r.IP = ip
+	} else if net.ParseIP(j.Host) != nil {
+		r.IP = j.Host
+	}
+	dialHost := j.Host
+	if ip != "" {
+		dialHost = ip
+	}
+
+	proto := strings.ToLower(cfg.Protocol)
+	if j.Proto != "" {
+		proto = j.Proto
+	}
+	starttls := strings.ToLower(cfg.StartTLS)
+	switch starttls {
+	case "", "auto":
+		starttls = tlsscan.DefaultStartTLS[j.Port]
+	case "none":
+		starttls = ""
+	}
+	if proto == "" || proto == "auto" {
+		switch {
+		case j.Port == 22 || j.Port == 2222:
+			proto = "ssh"
+		case starttls != "":
+			proto = "tls"
+		default:
+			p, st, err := detect(ctx, cfg, net.JoinHostPort(dialHost, strconv.Itoa(j.Port)))
+			if err != nil {
+				r.Protocol, r.Error = "closed", err.Error()
+				log("unreachable: " + err.Error())
+				return r
+			}
+			proto = p
+			if st != "" {
+				starttls = st
+			}
+		}
+	}
+	if proto == "ssh" {
+		r.Protocol = "ssh"
+		log("SSH scan")
+		res, err := sshscan.Scan(ctx, dialHost, j.Port, sshscan.Options{Timeout: cfg.Timeout, Now: cfg.Now, Log: log, Dial: cfg.Dial})
+		r.SSH = res
+		if err != nil {
+			r.Error = err.Error()
+			if res == nil {
+				r.Protocol = "unknown"
+				if isConnErr(err) {
+					r.Protocol = "closed"
+				}
+				log("error: " + err.Error())
+				return r
+			}
+		}
+		AssessSSH(&r)
+		log("done, grade " + r.Grade)
+		return r
+	}
+	r.Protocol = "tls"
+	if starttls != "" {
+		log("TLS scan via STARTTLS " + starttls)
+	} else {
+		log("TLS scan")
+	}
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: cfg.SNI, StartTLS: starttls, Timeout: cfg.Timeout, Quick: cfg.Quick, Now: cfg.Now, Log: log, Dial: cfg.Dial})
+	res, err := sc.Scan(ctx)
+	if err != nil {
+		r.Error = err.Error()
+		if res == nil || len(res.CipherSuites) == 0 && len(res.Chains) == 0 {
+			if isConnErr(err) {
+				r.Protocol = "closed"
+			} else {
+				r.Protocol = "unknown"
+			}
+			r.TLS = nil
+			log("error: " + err.Error())
+			return r
+		}
+	}
+	tlsscan.SortSuites(res.CipherSuites)
+	r.TLS = res
+	AssessTLS(&r)
+	log(fmt.Sprintf("done, grade %s (%d connections)", r.Grade, sc.Connections()))
+	return r
+}
+
+func isConnErr(err error) bool {
+	s := err.Error()
+	return strings.Contains(s, "connect") || strings.Contains(s, "refused") || strings.Contains(s, "timeout") || strings.Contains(s, "no route") || strings.Contains(s, "unreachable")
+}
+
+// detect connects and waits briefly for a server greeting: "SSH-" means
+// SSH, an SMTP/FTP/IMAP/POP3 greeting means STARTTLS, silence means the
+// server is waiting for a TLS ClientHello.
+func detect(ctx context.Context, cfg Config, addr string) (proto, starttls string, err error) {
+	dctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	var c net.Conn
+	if cfg.Dial != nil {
+		c, err = cfg.Dial(dctx, "tcp", addr)
+	} else {
+		var d net.Dialer
+		c, err = d.DialContext(dctx, "tcp", addr)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	defer c.Close()
+	wait := 1500 * time.Millisecond
+	if cfg.Timeout < wait {
+		wait = cfg.Timeout
+	}
+	c.SetReadDeadline(time.Now().Add(wait))
+	line, _ := bufio.NewReader(c).ReadString('\n')
+	switch {
+	case strings.HasPrefix(line, "SSH-"):
+		return "ssh", "", nil
+	case strings.HasPrefix(line, "* OK"):
+		return "tls", "imap", nil
+	case strings.HasPrefix(line, "+OK"):
+		return "tls", "pop3", nil
+	case strings.HasPrefix(line, "220"):
+		if strings.Contains(strings.ToUpper(line), "FTP") {
+			return "tls", "ftp", nil
+		}
+		return "tls", "smtp", nil
+	}
+	return "tls", "", nil
+}
+
+// SortServices orders results by host then port.
+func SortServices(s []model.ServiceResult) {
+	sort.SliceStable(s, func(i, j int) bool {
+		if s[i].Host != s[j].Host {
+			return s[i].Host < s[j].Host
+		}
+		return s[i].Port < s[j].Port
+	})
+}
