@@ -3,6 +3,7 @@ package scanner
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/rom/qcertchecker/internal/model"
 )
@@ -37,6 +38,7 @@ func AssessTLS(s *model.ServiceResult) {
 		f = append(f, databaseFindings(s)...)
 	}
 	f = append(f, caaDANEFindings(s)...)
+	f = append(f, pkiFindings(s.TLS, time.Time{})...)
 	add := func(sev model.Severity, cat, title, detail string) {
 		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
 	}

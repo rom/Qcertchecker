@@ -202,6 +202,12 @@ documents.
 - RFC 8659 (DNS Certification Authority Authorization, CAA), RFC 8657 (CAA `accounturi` and `validationmethods`), CA/Browser Forum Baseline Requirements §3.2.2.8 (CAA checking), the CCADB list of CAA identifiers.
 - RFC 6698 (DANE TLSA), RFC 7671 (DANE operational guidance), RFC 7672 (SMTP security via opportunistic DANE TLS), RFC 7218 (TLSA acronyms: PKIX-TA, PKIX-EE, DANE-TA, DANE-EE).
 
+## Revocation and Certificate Transparency
+
+- RFC 6960 (OCSP), RFC 5019 (lightweight OCSP profile), RFC 7633 (TLS Feature / OCSP Must-Staple), RFC 5280 §5 (CRLs).
+- CA/Browser Forum Baseline Requirements §4.9 (revocation, OCSP freshness, CRL requirements), and the 2023 ballot SC063 making OCSP optional (Let's Encrypt ended OCSP in 2025).
+- RFC 6962 (Certificate Transparency), the Chrome CT Policy and Apple's Certificate Transparency policy (SCT counts by certificate lifetime), and crt.sh (Sectigo's CT search).
+
 ## Certificate chains
 
 - RFC 5280 §4.2.1.9 (basicConstraints, pathLen), §4.2.1.3 (keyUsage), §4.2.2.1 (AIA caIssuers), §6 (path validation).

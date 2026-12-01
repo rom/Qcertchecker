@@ -78,7 +78,11 @@ type Config struct {
 	// WireGuard handshakes.
 	WireGuard *wgscan.Config
 	// QUIC adds a QUIC (HTTP/3, UDP) check for every TLS target on port 443.
-	QUIC        bool
+	QUIC bool
+	// CrtshDays > 0 searches crt.sh for certificates issued for the
+	// target's domain in the last CrtshDays days (opt-in: it sends the
+	// domain name to crt.sh).
+	CrtshDays   int
 	Timeout     time.Duration
 	Concurrency int
 	MaxHosts    int
@@ -102,7 +106,7 @@ type Job struct {
 }
 
 // Checks lists the check families that can be enabled or disabled.
-var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "caa", "dane", "mail"}
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "caa", "dane", "ocsp", "crl", "ct", "mail"}
 
 func (c Config) enabled(check string) bool {
 	for _, d := range c.Disable {
@@ -709,7 +713,7 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		}
 	}
 	httpsPort := strings.Contains(portspec.Service[j.Port], "https") || j.Port == 443
-	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: cfg.SNI, StartTLS: starttls, Timeout: cfg.Timeout, Quick: cfg.Quick,
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{OCSP: cfg.enabled("ocsp"), CRL: cfg.enabled("crl"), CT: cfg.enabled("ct"), CrtshDays: cfg.CrtshDays, SNI: cfg.SNI, StartTLS: starttls, Timeout: cfg.Timeout, Quick: cfg.Quick,
 		Safe: cfg.Safe, ProbeHTTP: httpsPort, FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays,
 		Now: cfg.Now, Log: log, Dial: cfg.Dial})
 	res, err := sc.Scan(ctx)
@@ -938,7 +942,7 @@ func scanOpenVPN(ctx context.Context, cfg Config, j Job, r model.ServiceResult, 
 		return r
 	}
 	log("TLS scan through the OpenVPN control channel (" + ov.Transport + ")")
-	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: cfg.SNI, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{OCSP: cfg.enabled("ocsp"), CRL: cfg.enabled("crl"), CT: cfg.enabled("ct"), CrtshDays: cfg.CrtshDays, SNI: cfg.SNI, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
 		ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, FetchAIA: !cfg.NoAIA, Now: cfg.Now, Log: log,
 		NoHTTP: true, Dial: ovpnscan.Dialer(dialHost, j.Port, ov.Transport, cfg.Timeout, cfg.Dial)})
 	res, err := sc.Scan(ctx)
@@ -1022,7 +1026,7 @@ func scanQUIC(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dia
 	for _, c := range hs.State.PeerCertificates {
 		certs = append(certs, c.Raw)
 	}
-	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: sni, Timeout: cfg.Timeout, ExpiryWarnDays: cfg.ExpiryWarnDays,
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{OCSP: cfg.enabled("ocsp"), CRL: cfg.enabled("crl"), CT: cfg.enabled("ct"), CrtshDays: cfg.CrtshDays, SNI: sni, Timeout: cfg.Timeout, ExpiryWarnDays: cfg.ExpiryWarnDays,
 		ExpiryCritDays: cfg.ExpiryCritDays, FetchAIA: !cfg.NoAIA, Now: cfg.Now, Log: log})
 	sc.AnalyzeChain(ctx, t, certs, "QUIC handshake")
 	r.TLS = t
@@ -1054,7 +1058,7 @@ func scanNTS(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dial
 		return r
 	}
 	log("TLS scan (ALPN " + ntsscan.ALPN + ")")
-	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{OCSP: cfg.enabled("ocsp"), CRL: cfg.enabled("crl"), CT: cfg.enabled("ct"), CrtshDays: cfg.CrtshDays, SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
 		ALPN: []string{ntsscan.ALPN}, NoHTTP: true, FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays,
 		ExpiryCritDays: cfg.ExpiryCritDays, Now: cfg.Now, Log: log, Dial: cfg.Dial})
 	res, err := sc.Scan(ctx)
@@ -1097,7 +1101,7 @@ func scanMSSQL(ctx context.Context, cfg Config, j Job, r model.ServiceResult, di
 		AssessMSSQLOnly(&r)
 		return r
 	}
-	topts := tlsscan.Options{SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe, NoHTTP: true, FetchAIA: !cfg.NoAIA,
+	topts := tlsscan.Options{OCSP: cfg.enabled("ocsp"), CRL: cfg.enabled("crl"), CT: cfg.enabled("ct"), CrtshDays: cfg.CrtshDays, SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe, NoHTTP: true, FetchAIA: !cfg.NoAIA,
 		ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, Now: cfg.Now, Log: log}
 	if ms.StrictOnly {
 		log("TLS scan (TDS 8.0, ALPN " + mssqlscan.ALPN8 + ")")
@@ -1145,7 +1149,7 @@ func scanRadSecWith(ctx context.Context, cfg Config, j Job, r model.ServiceResul
 		return r
 	}
 	log("TLS scan")
-	res, err := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: sniFor(cfg, j.Host), Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
+	res, err := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{OCSP: cfg.enabled("ocsp"), CRL: cfg.enabled("crl"), CT: cfg.enabled("ct"), CrtshDays: cfg.CrtshDays, SNI: sniFor(cfg, j.Host), Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
 		NoHTTP: true, FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, Now: cfg.Now, Log: log, Dial: cfg.Dial}).Scan(ctx)
 	if err != nil && (res == nil || len(res.Chains) == 0) {
 		r.Error = err.Error()
@@ -1201,7 +1205,7 @@ func scanDatabase(ctx context.Context, cfg Config, j Job, r model.ServiceResult,
 		return r
 	}
 	log("TLS scan")
-	res, err := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe, NoHTTP: true,
+	res, err := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{OCSP: cfg.enabled("ocsp"), CRL: cfg.enabled("crl"), CT: cfg.enabled("ct"), CrtshDays: cfg.CrtshDays, SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe, NoHTTP: true,
 		FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, Now: cfg.Now, Log: log, Dial: cfg.Dial}).Scan(ctx)
 	if err != nil && (res == nil || len(res.Chains) == 0) {
 		r.Error = "TLS: " + err.Error()

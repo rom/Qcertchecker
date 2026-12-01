@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **Revocation checks:** a live OCSP query with signature (issuer or
+  delegated responder) and freshness checks, Must-Staple without stapling,
+  and a CRL download with signature, expiry and serial lookup.
+- **Certificate Transparency:** embedded and TLS-delivered SCTs against the
+  Chrome/Apple policy. `--crtsh N` (opt-in) searches crt.sh for recent
+  issuance for the domain.
 - **CAA checks** for host-name targets: relevant CAA set (tree climbing),
   whether it authorizes the CA that issued the served certificate
   (`issue`/`issuewild`), unknown critical tags, `iodef`, DNSSEC status.
