@@ -16,9 +16,13 @@ import (
 
 	"github.com/rom/qcertchecker/internal/dnsscan"
 	"github.com/rom/qcertchecker/internal/ikescan"
+	"github.com/rom/qcertchecker/internal/krbscan"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/ovpnscan"
 	"github.com/rom/qcertchecker/internal/portspec"
 	"github.com/rom/qcertchecker/internal/rdpscan"
+	"github.com/rom/qcertchecker/internal/smbscan"
+	"github.com/rom/qcertchecker/internal/snmpscan"
 	"github.com/rom/qcertchecker/internal/sshscan"
 	"github.com/rom/qcertchecker/internal/target"
 	"github.com/rom/qcertchecker/internal/tlsscan"
@@ -50,10 +54,17 @@ type Config struct {
 	Disable []string
 	// Resolver (host[:port]) is used for DNSSEC zone checks; default is
 	// the system resolver.
-	Resolver    string
-	Timeout     time.Duration
-	Concurrency int
-	MaxHosts    int
+	Resolver string
+	// NoAIA disables fetching missing intermediates from AIA URLs.
+	NoAIA bool
+	// KrbRealm / KrbUser select the realm and principal for Kerberos
+	// probes (defaults: derived from the host name; Administrator, krbtgt).
+	KrbRealm, KrbUser string
+	// SNMPCommunities are tried for SNMPv1/v2c read access (default "public").
+	SNMPCommunities []string
+	Timeout         time.Duration
+	Concurrency     int
+	MaxHosts        int
 	// Now overrides the clock for certificate checks (tests).
 	Now time.Time
 	// Dial overrides the network dialer (tests).
@@ -69,10 +80,12 @@ type Job struct {
 	Proto string
 	// Resolver for dnssec: targets ("dnssec:zone@resolver").
 	Resolver string
+	// Realm for kerberos://REALM@host targets.
+	Realm string
 }
 
 // Checks lists the check families that can be enabled or disabled.
-var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "mail"}
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "mail"}
 
 func (c Config) enabled(check string) bool {
 	for _, d := range c.Disable {
@@ -118,6 +131,14 @@ func Plan(cfg Config) ([]Job, error) {
 				if !seen[k] {
 					seen[k] = true
 					jobs = append(jobs, Job{Input: spec, Host: zone, Port: 53, Proto: "dnssec", Resolver: resolver})
+				}
+				continue
+			}
+			if host, realm, port, proto, ok := schemeTarget(spec); ok {
+				k := host + "|" + strconv.Itoa(port)
+				if !seen[k] {
+					seen[k] = true
+					jobs = append(jobs, Job{Input: spec, Host: host, Port: port, Proto: proto, Realm: realm})
 				}
 				continue
 			}
@@ -394,6 +415,14 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 			proto = "ike"
 		case j.Port == 53:
 			proto = "dns"
+		case j.Port == 445 || j.Port == 139:
+			proto = "smb"
+		case j.Port == 88:
+			proto = "kerberos"
+		case j.Port == 161:
+			proto = "snmp"
+		case j.Port == 1194:
+			proto = "openvpn"
 		case starttls != "":
 			proto = "tls"
 		default:
@@ -410,6 +439,9 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		}
 	}
 	family := proto
+	if strings.HasPrefix(proto, "openvpn") {
+		family = "openvpn"
+	}
 	if starttls == "rdp" {
 		family = "rdp"
 	}
@@ -430,6 +462,57 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		}
 		r.IKE = res
 		AssessIKE(&r)
+		log("done, grade " + r.Grade)
+		return r
+	case "snmp":
+		r.Protocol = "snmp"
+		log("SNMP probes")
+		res, err := snmpscan.Scan(ctx, dialHost, j.Port, snmpscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, Communities: cfg.SNMPCommunities})
+		if err != nil {
+			r.Error = err.Error()
+			log("error: " + err.Error())
+			return r
+		}
+		r.SNMP = res
+		AssessSNMP(&r)
+		log("done, grade " + r.Grade)
+		return r
+	case "openvpn", "openvpn-udp", "openvpn-tcp":
+		return scanOpenVPN(ctx, cfg, j, r, dialHost, ip, proto, log)
+	case "smb":
+		r.Protocol = "smb"
+		log("SMB negotiation")
+		res, err := smbscan.Scan(ctx, dialHost, j.Port, smbscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial})
+		if err != nil {
+			r.Error = err.Error()
+			if isConnErr(err) {
+				r.Protocol = "closed"
+			}
+			log("error: " + err.Error())
+			return r
+		}
+		r.SMB = res
+		AssessSMB(&r)
+		log("done, grade " + r.Grade)
+		return r
+	case "kerberos":
+		r.Protocol = "kerberos"
+		realm := j.Realm
+		if realm == "" {
+			realm = cfg.KrbRealm
+		}
+		log("Kerberos AS-REQ probes")
+		res, err := krbscan.Scan(ctx, dialHost, j.Port, krbscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, Realm: realmFor(realm, j.Host), Principal: cfg.KrbUser, Now: cfg.Now})
+		if err != nil {
+			r.Error = err.Error()
+			if isConnErr(err) {
+				r.Protocol = "closed"
+			}
+			log("error: " + err.Error())
+			return r
+		}
+		r.KRB = res
+		AssessKerberos(&r)
 		log("done, grade " + r.Grade)
 		return r
 	case "dns":
@@ -496,7 +579,7 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 	}
 	httpsPort := strings.Contains(portspec.Service[j.Port], "https") || j.Port == 443
 	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: cfg.SNI, StartTLS: starttls, Timeout: cfg.Timeout, Quick: cfg.Quick,
-		Safe: cfg.Safe, ProbeHTTP: httpsPort, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays,
+		Safe: cfg.Safe, ProbeHTTP: httpsPort, FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays,
 		Now: cfg.Now, Log: log, Dial: cfg.Dial})
 	res, err := sc.Scan(ctx)
 	if err != nil {
@@ -602,4 +685,110 @@ func ikeHost(spec string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// schemeTarget recognises smb://host[:port], kerberos://[REALM@]host[:port]
+// and krb://… targets.
+func schemeTarget(spec string) (host, realm string, port int, proto string, ok bool) {
+	l := strings.ToLower(spec)
+	var rest string
+	switch {
+	case strings.HasPrefix(l, "smb://"):
+		proto, port, rest = "smb", 445, spec[6:]
+	case strings.HasPrefix(l, "kerberos://"):
+		proto, port, rest = "kerberos", 88, spec[11:]
+	case strings.HasPrefix(l, "krb://"):
+		proto, port, rest = "kerberos", 88, spec[6:]
+	case strings.HasPrefix(l, "snmp://"):
+		proto, port, rest = "snmp", 161, spec[7:]
+	case strings.HasPrefix(l, "openvpn+tcp://"):
+		proto, port, rest = "openvpn-tcp", 1194, spec[14:]
+	case strings.HasPrefix(l, "openvpn+udp://"):
+		proto, port, rest = "openvpn-udp", 1194, spec[14:]
+	case strings.HasPrefix(l, "openvpn://"):
+		proto, port, rest = "openvpn", 1194, spec[10:]
+	default:
+		return "", "", 0, "", false
+	}
+	rest = strings.TrimSuffix(rest, "/")
+	if i := strings.LastIndex(rest, "@"); i >= 0 {
+		realm, rest = rest[:i], rest[i+1:]
+	}
+	h, ps, err := net.SplitHostPort(rest)
+	if err == nil {
+		if p, err := strconv.Atoi(ps); err == nil && p > 0 && p < 65536 {
+			port = p
+		}
+		rest = h
+	}
+	return strings.Trim(rest, "[]"), strings.ToUpper(realm), port, proto, rest != ""
+}
+
+// realmFor returns the configured realm or one derived from host.
+func realmFor(realm, host string) string {
+	if realm != "" {
+		return realm
+	}
+	return krbscan.DefaultRealm(host)
+}
+
+// scanOpenVPN probes the control channel and, when the server answers an
+// unauthenticated reset, runs the TLS scanner through it.
+func scanOpenVPN(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dialHost, ip, proto string, log func(string)) model.ServiceResult {
+	r.Protocol = "openvpn"
+	nets := []string{"udp", "tcp"}
+	switch proto {
+	case "openvpn-tcp":
+		nets = []string{"tcp"}
+	case "openvpn-udp":
+		nets = []string{"udp"}
+	}
+	ov := &model.OpenVPNResult{Transport: nets[0]}
+	var lastErr error
+	silent := false
+	for _, n := range nets {
+		log("OpenVPN reset probe over " + strings.ToUpper(n))
+		err := ovpnscan.Probe(ctx, dialHost, j.Port, n, cfg.Timeout, cfg.Dial)
+		if err == nil {
+			ov.Transport, ov.Responded = n, true
+			break
+		}
+		if err == ovpnscan.ErrNoReset {
+			silent = true
+		} else {
+			lastErr = err
+		}
+	}
+	r.OpenVPN = ov
+	if !ov.Responded {
+		// A silent reset (UDP, or a TCP port that accepted the connection) is
+		// what tls-auth/tls-crypt looks like from outside.
+		ov.HMACFirewall = silent
+		if !silent && lastErr != nil {
+			r.Error = lastErr.Error()
+			return r
+		}
+		AssessOpenVPNOnly(&r)
+		return r
+	}
+	if !cfg.enabled("tls") {
+		AssessOpenVPNOnly(&r)
+		return r
+	}
+	log("TLS scan through the OpenVPN control channel (" + ov.Transport + ")")
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: cfg.SNI, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
+		ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, FetchAIA: !cfg.NoAIA, Now: cfg.Now, Log: log,
+		NoHTTP: true, Dial: ovpnscan.Dialer(dialHost, j.Port, ov.Transport, cfg.Timeout, cfg.Dial)})
+	res, err := sc.Scan(ctx)
+	if err != nil && (res == nil || len(res.Chains) == 0) {
+		ov.Error = "TLS through control channel: " + err.Error()
+		AssessOpenVPNOnly(&r)
+		return r
+	}
+	ov.TLSScanned = true
+	tlsscan.SortSuites(res.CipherSuites)
+	r.TLS = res
+	AssessTLS(&r)
+	log("done, grade " + r.Grade)
+	return r
 }

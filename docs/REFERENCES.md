@@ -118,6 +118,38 @@ documents.
 - dnssec-failed.org (Comcast): a deliberately broken zone used to test
   resolver validation.
 
+## SMB
+
+- [MS-SMB2] Server Message Block Protocol Versions 2 and 3: NEGOTIATE, negotiate contexts, SESSION_SETUP.
+- [MS-NLMP] NT LAN Manager Authentication Protocol: CHALLENGE_MESSAGE, AV pairs, VERSION.
+- [MS-SPNG] SPNEGO extensions; RFC 4178 (SPNEGO).
+- CVE-2017-0144 (EternalBlue, SMBv1). Microsoft: "SMBv1 is not installed by default" (2017). Signing is required by default in Windows 11 24H2 / Server 2025.
+
+## Kerberos
+
+- RFC 4120 (Kerberos V5): AS-REQ, KRB-ERROR, PA-ETYPE-INFO2.
+- RFC 3961/3962 (encryption types, AES), RFC 4757 (RC4-HMAC), RFC 8009 (AES-SHA2), RFC 6803 (Camellia).
+- RFC 6649 (deprecating DES), RFC 8429 (deprecating 3DES and RC4).
+- AS-REP roasting and Kerberoasting: the published attack techniques (e.g. Impacket GetNPUsers / GetUserSPNs).
+
+## SNMP
+
+- RFC 3411 (SNMP architecture; SnmpEngineID format), RFC 3412 (message processing), RFC 3414 (USM; §4 discovery), RFC 3416 (protocol operations).
+- RFC 3826 (AES for USM), RFC 7860 (HMAC-SHA-2 for USM); RFC 1157 (SNMPv1), RFC 1901 (SNMPv2c community-based).
+- IANA Private Enterprise Numbers (engine ID vendor field).
+
+## OpenVPN
+
+- OpenVPN wire protocol (`ssl_pkt.h`, `reliable.c` in the OpenVPN source; "OpenVPN protocol" draft documentation): opcodes, session IDs, packet IDs and ACKs.
+- OpenVPN reference manual: `--tls-auth`, `--tls-crypt`, `--tls-crypt-v2`, `--data-ciphers` (BF-CBC removed from the defaults in OpenVPN 2.5).
+
+## Certificate chains
+
+- RFC 5280 §4.2.1.9 (basicConstraints, pathLen), §4.2.1.3 (keyUsage), §4.2.2.1 (AIA caIssuers), §6 (path validation).
+- RFC 8446 §4.4.2: the server's certificate_list must contain the chain (the root may be omitted).
+- CA/Browser Forum Baseline Requirements (intermediate profiles and EKU).
+- Distrust announcements: Mozilla and Google on WoSign/StartCom (2016–2017), Camerfirma (2021), TrustCor (2022), Entrust (2024), Chunghwa Telecom and NetLock (2025).
+
 ## SSH
 
 - RFC 4251–4253 (SSH architecture, transport), RFC 8308 (extension negotiation), RFC 8332 (rsa-sha2), RFC 8709 (Ed25519/Ed448), RFC 9142 (key-exchange method recommendations), OpenSSH `PROTOCOL.certkeys` (certificate format) and `PROTOCOL` (strict KEX).

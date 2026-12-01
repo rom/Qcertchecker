@@ -195,21 +195,25 @@ func (s *Server) find(id string) *job {
 }
 
 type scanRequest struct {
-	Targets        string   `json:"targets"`
-	Ports          string   `json:"ports"`
-	Protocol       string   `json:"protocol"`
-	StartTLS       string   `json:"starttls"`
-	SNI            string   `json:"sni"`
-	Mode           string   `json:"mode"`
-	TimeoutSec     int      `json:"timeoutSec"`
-	Concurrency    int      `json:"concurrency"`
-	ExpiryWarnDays int      `json:"expiryWarnDays"`
-	ExpiryCritDays int      `json:"expiryCritDays"`
-	Safe           bool     `json:"safe"`
-	NoCache        bool     `json:"noCache"`
-	Disable        []string `json:"disable"`
-	Resolver       string   `json:"resolver"`
-	Lang           string   `json:"lang"`
+	Targets         string   `json:"targets"`
+	Ports           string   `json:"ports"`
+	Protocol        string   `json:"protocol"`
+	StartTLS        string   `json:"starttls"`
+	SNI             string   `json:"sni"`
+	Mode            string   `json:"mode"`
+	TimeoutSec      int      `json:"timeoutSec"`
+	Concurrency     int      `json:"concurrency"`
+	ExpiryWarnDays  int      `json:"expiryWarnDays"`
+	ExpiryCritDays  int      `json:"expiryCritDays"`
+	Safe            bool     `json:"safe"`
+	NoCache         bool     `json:"noCache"`
+	Disable         []string `json:"disable"`
+	Resolver        string   `json:"resolver"`
+	Lang            string   `json:"lang"`
+	KrbRealm        string   `json:"krbRealm"`
+	KrbUser         string   `json:"krbUser"`
+	NoAIA           bool     `json:"noAia"`
+	SNMPCommunities []string `json:"snmpCommunities"`
 }
 
 // MaxConcurrency caps the parallel workers a GUI user may request.
@@ -255,6 +259,20 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg.Disable = append(append([]string(nil), s.ScanConfig.Disable...), req.Disable...)
+	if req.KrbRealm != "" {
+		cfg.KrbRealm = strings.TrimSpace(req.KrbRealm)
+	}
+	if req.KrbUser != "" {
+		cfg.KrbUser = strings.TrimSpace(req.KrbUser)
+	}
+	cfg.NoAIA = cfg.NoAIA || req.NoAIA
+	if len(req.SNMPCommunities) > 0 {
+		if len(req.SNMPCommunities) > 20 {
+			errJSON(w, http.StatusBadRequest, "at most 20 SNMP communities")
+			return
+		}
+		cfg.SNMPCommunities = req.SNMPCommunities
+	}
 	if req.Resolver != "" {
 		cfg.Resolver = strings.TrimSpace(req.Resolver)
 	}
@@ -399,7 +417,8 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	opts := certinfo.Options{Now: s.ScanConfig.Now, ExpiryWarnDays: warn, ExpiryCritDays: crit}
+	opts := certinfo.Options{Now: s.ScanConfig.Now, ExpiryWarnDays: warn, ExpiryCritDays: crit,
+		FetchAIA: !s.ScanConfig.NoAIA && r.FormValue("noAia") != "true"}
 	var names []string
 	if r.MultipartForm != nil {
 		for _, fh := range r.MultipartForm.File["files"] {

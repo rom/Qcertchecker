@@ -114,3 +114,75 @@ func TestAssessRDP(t *testing.T) {
 		t.Fatalf("%s %+v", s.Grade, s.Findings)
 	}
 }
+
+func TestSMBKerberosTargetsAndAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"smb://fs.corp.example", "kerberos://CORP.EXAMPLE@dc1.corp.example:88", "krb://dc2.corp.example"}})
+	if err != nil || len(jobs) != 3 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	if jobs[0].Proto != "smb" || jobs[0].Port != 445 || jobs[1].Proto != "kerberos" || jobs[1].Realm != "CORP.EXAMPLE" || jobs[1].Host != "dc1.corp.example" {
+		t.Fatalf("%+v", jobs)
+	}
+	if realmFor("", "dc2.corp.example") != "CORP.EXAMPLE" {
+		t.Fatal("realmFor")
+	}
+
+	s := model.ServiceResult{SMB: &model.SMBResult{SMB1: true, SigningEnabled: true, MaxDialect: "SMB 2.1",
+		Dialects:       []model.SMBDialect{{Name: "SMB 1", Supported: true}, {Name: "SMB 2.1", Code: 0x0210, Supported: true}},
+		AuthMechanisms: []string{"NTLMSSP"}, NetBIOSComputer: "OLD01", OSVersion: "6.1 build 7601 (Windows 7 / Server 2008 R2)"}}
+	AssessSMB(&s)
+	titles := findingTitles(s.Findings)
+	for _, want := range []string{"SMBv1 enabled", "SMB signing not required", "No SMB 3.x support", "End-of-life Windows version", "Host details disclosed"} {
+		if !strings.Contains(titles, want) {
+			t.Errorf("missing %q in %s", want, titles)
+		}
+	}
+	if s.Grade != "C" {
+		t.Errorf("smb grade %s", s.Grade)
+	}
+
+	f := false
+	k := model.ServiceResult{KRB: &model.KerberosResult{Principal: "svc", PreauthRequired: &f, ClockSkew: "7m0s",
+		Etypes: []model.KerberosEtype{{ID: 23, Name: "rc4-hmac", Supported: true, Strength: "weak"}, {ID: 3, Name: "des-cbc-md5", Supported: true, Strength: "insecure"}, {ID: 18, Name: "aes256-cts-hmac-sha1-96", Supported: true, Strength: "strong"}}}}
+	AssessKerberos(&k)
+	titles = findingTitles(k.Findings)
+	for _, want := range []string{"AS-REP roastable", "DES Kerberos", "RC4/3DES", "clock skew", "AES-SHA2"} {
+		if !strings.Contains(titles, want) {
+			t.Errorf("missing %q in %s", want, titles)
+		}
+	}
+}
+
+func TestSNMPOpenVPNTargetsAndAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"snmp://sw1.example", "openvpn://vpn.example", "openvpn+tcp://vpn.example:443"}})
+	if err != nil || len(jobs) != 3 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	if jobs[0].Proto != "snmp" || jobs[0].Port != 161 || jobs[1].Proto != "openvpn" || jobs[1].Port != 1194 || jobs[2].Proto != "openvpn-tcp" || jobs[2].Port != 443 {
+		t.Fatalf("%+v", jobs)
+	}
+
+	s := model.ServiceResult{SNMP: &model.SNMPResult{V3: true, EngineFormat: "MAC", EngineEnterprise: "Cisco", EngineData: "00:11:22:33:44:55",
+		V2cCommunities: []string{"public"}, SysDescr: "Cisco IOS"}}
+	AssessSNMP(&s)
+	titles := findingTitles(s.Findings)
+	for _, want := range []string{`SNMPv2c read access with community "public"`, "engine ID discloses a MAC", "SNMPv3 enabled"} {
+		if !strings.Contains(titles, want) {
+			t.Errorf("missing %q in %s", want, titles)
+		}
+	}
+	if s.Grade == "A" || s.Grade == "A+" {
+		t.Errorf("snmp grade %s", s.Grade)
+	}
+
+	o := model.ServiceResult{OpenVPN: &model.OpenVPNResult{Transport: "udp", HMACFirewall: true}}
+	AssessOpenVPNOnly(&o)
+	if !strings.Contains(findingTitles(o.Findings), "No answer to unauthenticated") {
+		t.Error(findingTitles(o.Findings))
+	}
+	o = model.ServiceResult{OpenVPN: &model.OpenVPNResult{Transport: "udp", Responded: true}}
+	AssessOpenVPNOnly(&o)
+	if !strings.Contains(findingTitles(o.Findings), "not HMAC-protected") {
+		t.Error(findingTitles(o.Findings))
+	}
+}

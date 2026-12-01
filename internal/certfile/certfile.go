@@ -7,6 +7,7 @@ package certfile
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/x509"
 	"encoding/asn1"
@@ -16,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/rom/qcertchecker/internal/certinfo"
+	"github.com/rom/qcertchecker/internal/chaincheck"
 	"github.com/rom/qcertchecker/internal/model"
 )
 
@@ -59,7 +61,84 @@ func Analyze(name string, data []byte, opts certinfo.Options) model.FileResult {
 			fr.Items[i].Source = name
 		}
 	}
+	analyzeBundle(&fr, data, opts)
 	return fr
+}
+
+// analyzeBundle runs the chain analysis on the X.509 certificates of a
+// file: missing intermediates (optionally fetched via AIA), problems with
+// intermediates, order, duplicates and whether the bundle reaches a
+// trusted root. Findings are attached to the leaf item.
+func analyzeBundle(fr *model.FileResult, data []byte, opts certinfo.Options) {
+	var certs []*x509.Certificate
+	var idx []int // item index per certificate
+	for i, it := range fr.Items {
+		if it.Kind != "x509-certificate" || it.PEM == "" {
+			continue
+		}
+		b, _ := pem.Decode([]byte(it.PEM))
+		if b == nil {
+			continue
+		}
+		if c, err := x509.ParseCertificate(b.Bytes); err == nil {
+			certs = append(certs, c)
+			idx = append(idx, i)
+		}
+	}
+	if len(certs) == 0 || (len(certs) == 1 && certs[0].IsCA) {
+		return // a lone CA certificate is not a chain
+	}
+	// The leaf is the certificate that issues none of the others
+	// (preferring a non-CA one); a broken intermediate may lack CA:TRUE.
+	leafAt := 0
+	issuesOther := func(c *x509.Certificate) bool {
+		for _, o := range certs {
+			if o != c && bytes.Equal(o.RawIssuer, c.RawSubject) {
+				return true
+			}
+		}
+		return false
+	}
+	found := false
+	for i, c := range certs {
+		if !issuesOther(c) && !c.IsCA {
+			leafAt, found = i, true
+			break
+		}
+	}
+	if !found {
+		for i, c := range certs {
+			if !issuesOther(c) {
+				leafAt = i
+				break
+			}
+		}
+	}
+	ordered := append([]*x509.Certificate{certs[leafAt]}, append(append([]*x509.Certificate{}, certs[:leafAt]...), certs[leafAt+1:]...)...)
+	an := chaincheck.Analyze(context.Background(), ordered, chaincheck.Options{Now: opts.Now, FetchAIA: opts.FetchAIA})
+	leaf := &fr.Items[idx[leafAt]]
+	if leafAt != 0 {
+		an.Findings = append(an.Findings, model.Finding{Severity: model.SevLow, Category: "chain", Title: "Chain order incorrect",
+			Detail: "The leaf certificate is not the first certificate in the file; servers usually expect leaf first, then intermediates."})
+	}
+	switch {
+	case an.TrustedAsServed:
+		an.Findings = append(an.Findings, model.Finding{Severity: model.SevOK, Category: "chain", Title: "Bundle validates to a trusted root", Detail: "System trust store."})
+	case an.Trusted:
+		an.Findings = append(an.Findings, model.Finding{Severity: model.SevInfo, Category: "chain", Title: "Bundle validates only with fetched intermediates"})
+	default:
+		an.Findings = append(an.Findings, model.Finding{Severity: model.SevInfo, Category: "chain", Title: "Bundle does not validate to a system-trusted root",
+			Detail: "Expected for private PKIs; otherwise check that all intermediates are included."})
+	}
+	t := an.Trusted
+	leaf.Trusted = &t
+	leaf.Findings = append(leaf.Findings, an.Findings...)
+	model.SortFindings(leaf.Findings)
+	for i, f := range an.Fetched {
+		mi := certinfo.AnalyzeCertificate(f, certinfo.Options{Now: opts.Now, IncludePEM: true, ExpiryWarnDays: opts.ExpiryWarnDays, ExpiryCritDays: opts.ExpiryCritDays})
+		mi.Source = "missing from " + fr.Name + "; fetched from " + an.FetchedFrom[i]
+		fr.Items = append(fr.Items, mi)
+	}
 }
 
 func isText(b []byte) bool {

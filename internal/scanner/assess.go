@@ -15,6 +15,9 @@ func AssessTLS(s *model.ServiceResult) {
 	if s.RDP != nil {
 		f = append(f, rdpFindings(s.RDP)...)
 	}
+	if s.OpenVPN != nil {
+		f = append(f, openVPNFindings(s.OpenVPN)...)
+	}
 	add := func(sev model.Severity, cat, title, detail string) {
 		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
 	}
@@ -197,7 +200,9 @@ func AssessTLS(s *model.ServiceResult) {
 				if c.ChainIndex > 0 && c.SelfSigned && (strings.HasPrefix(cf.Title, "Self-signed") || strings.HasPrefix(cf.Title, "Signed with")) {
 					continue
 				}
-				cf.Title = role + ": " + cf.Title
+				if cf.Category != "chain" && !(cf.Category == "trust" && strings.HasPrefix(cf.Title, "Distrusted")) {
+					cf.Title = role + ": " + cf.Title
+				}
 				if cf.Category == "certificate" || cf.Category == "key" {
 					cf.Category = "certificate"
 				}

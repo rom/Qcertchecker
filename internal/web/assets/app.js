@@ -642,6 +642,13 @@
       out.push(d);
     }
     if (isArr(t.signatureSchemes)) out.push(subCollapsible(_t("Signature schemes"), t.signatureSchemes.length, false, chips(t.signatureSchemes)));
+    if (isArr(t.missingIntermediates)) {
+      const mi = t.missingIntermediates;
+      out.push(el("div", { class: "warnbox", attrs: { role: "note" } },
+        el("h4", null, "⚠ " + _n("Missing intermediate certificate — fetched from the AIA URL", "Missing intermediate certificates — fetched from the AIA URL", mi.length)),
+        el("p", { class: "note", text: _t("The server should send these certificates itself. Browsers can fetch them via AIA, but many clients (Android apps, Java, curl, Go) cannot and fail to validate the chain.") }),
+        mi.map((c, i) => certCard(c, { key: key + ":missing" + i }))));
+    }
     if (isArr(t.chains)) {
       const chainsEl = t.chains.map((chain, i) => el("div", { class: "chain" },
         t.chains.length > 1 ? el("p", { class: "chain-head", text: _t("Chain {i} of {n}", { i: i + 1, n: t.chains.length }) + " (" + _n("{n} certificate", "{n} certificates", chain.length) + ")" }) : null,
@@ -853,7 +860,7 @@
   }
 
   // ------------------------------------------------- RDP / IKE / DNS(SEC)
-  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC" };
+  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN" };
   const protoName = (p) => PROTO_NAMES[p] || _v("proto", p || "unknown");
   function protoPill(p) {
     return el("span", { class: "proto proto-svc proto-" + (PROTO_NAMES[p] ? p : "other"), text: protoName(p) });
@@ -896,6 +903,178 @@
     }
     if (r.error) out.push(el("p", { class: "error", text: _t("RDP error: {err}", { err: r.error }) }));
     return sub(_t("RDP security"), null, out);
+  }
+
+  // ------------------------------------------------------------ SMB
+  const isSMB1 = (name) => /^SMB\s*1\b/i.test(String(name || ""));
+  function smbBox(m, key) {
+    const out = [];
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(textCell(_t("Max dialect"), m.maxDialect, "mono", _t("Newest dialect the server negotiates")));
+    g.appendChild(boolCell("SMBv1", !!m.smb1, { good: false, tip: _t("SMB 1 is the protocol attacked by EternalBlue / WannaCry") }));
+    g.appendChild(boolCell(_t("Signing enabled"), !!m.signingEnabled, { good: true, bad: "warn" }));
+    g.appendChild(boolCell(_t("Signing required"), !!m.signingRequired, { good: true, bad: "warn", tip: _t("Required signing prevents NTLM relay attacks") }));
+    g.appendChild(boolCell(_t("Encryption capable"), !!m.encryptionCapable, { good: true, bad: "warn", tip: _t("SMB 3.x encryption capability") }));
+    g.appendChild(textCell(_t("Preauth integrity"), m.preauthIntegrity, "mono", _t("SMB 3.1.1 pre-authentication integrity hash")));
+    out.push(g);
+    if (isArr(m.dialects)) {
+      out.push(dataTable({
+        key: key + ":smb", rows: m.dialects,
+        cols: [
+          { h: _t("Dialect"), get: (x) => x.name },
+          { h: _t("Code"), type: "num", get: (x) => x.code },
+          { h: _t("Accepted"), type: "bool", get: (x) => !!x.supported },
+        ],
+        row: (x) => {
+          const v1 = isSMB1(x.name);
+          return el("tr", { class: x.supported && v1 ? "row-bad" : null },
+            td(x.name || "", "nowrap"),
+            td(x.code ? "0x" + Number(x.code).toString(16).padStart(4, "0") : "", "mono dim"),
+            td(acceptPill(!!x.supported, v1), "nowrap"));
+        },
+      }));
+    }
+    const kv = kvList();
+    kv.add(_t("Encryption ciphers"), isArr(m.ciphers) ? chips(m.ciphers) : null);
+    kv.add(_t("Signing algorithms"), isArr(m.signingAlgorithms) ? chips(m.signingAlgorithms) : null);
+    kv.add(_t("Compression"), isArr(m.compression) ? chips(m.compression) : null);
+    const ntlm = (m.authMechanisms || []).some((x) => /ntlm/i.test(x));
+    kv.add(_t("Auth mechanisms"), isArr(m.authMechanisms) ? [chips(m.authMechanisms),
+      ntlm ? el("p", { class: "note", text: _t("NTLM is offered: prefer Kerberos and require signing so NTLM cannot be relayed.") }) : null] : null);
+    kv.add(_t("Server GUID"), m.serverGuid, "mono");
+    out.push(kv);
+    if (m.netbiosComputer || m.netbiosDomain || m.dnsComputer || m.dnsDomain || m.osVersion) {
+      const nk = kvList();
+      nk.add(_t("NetBIOS computer"), m.netbiosComputer, "mono");
+      nk.add(_t("NetBIOS domain"), m.netbiosDomain, "mono");
+      nk.add(_t("DNS computer"), m.dnsComputer, "mono");
+      nk.add(_t("DNS domain"), m.dnsDomain, "mono");
+      nk.add(_t("OS version"), m.osVersion, "mono");
+      out.push(sub(_t("NTLM information"), null,
+        el("p", { class: "note", text: _t("Disclosed to anonymous clients in the NTLM challenge.") }), nk));
+    }
+    if (m.error) out.push(el("p", { class: "error", text: _t("SMB error: {err}", { err: m.error }) }));
+    return sub("SMB", null, out);
+  }
+
+  // ------------------------------------------------------------ Kerberos
+  // durSecs parses a Go duration string ("-6m2.5s", "312ms", "1h2m") to seconds.
+  function durSecs(str) {
+    const s = String(str || "").trim();
+    if (!s) return null;
+    const neg = s.startsWith("-");
+    let t = 0, any = false;
+    const re = /([\d.]+)(h|ms|µs|us|ns|m|s)/g;
+    let m;
+    while ((m = re.exec(s))) {
+      any = true;
+      const v = parseFloat(m[1]);
+      t += m[2] === "h" ? v * 3600 : m[2] === "m" ? v * 60 : m[2] === "s" ? v : m[2] === "ms" ? v / 1e3 : v / 1e6;
+    }
+    return any ? (neg ? -t : t) : null;
+  }
+  const krbWeak = (k) => !!k && (k.etypes || []).some((e) => e.supported && (e.strength === "weak" || e.strength === "insecure"));
+  const KRB_REFUSED = new Set();
+  function refusedToggleTable(set, key, all, mkTable) {
+    const box = el("div");
+    const nRef = all.filter((x) => !x.supported).length;
+    const paint = () => {
+      clear(box);
+      const showRef = set.has(key);
+      const rows = showRef ? all : all.filter((x) => x.supported);
+      box.appendChild(el("div", { class: "toolbar slim" },
+        el("span", { class: "no", text: _t("{n} of {total} shown", { n: rows.length, total: all.length }) }),
+        nRef ? el("button", {
+          type: "button", class: "small-btn", text: showRef ? _t("Hide refused") : _t("Show refused ({n})", { n: nRef }), attrs: { "aria-pressed": String(showRef) },
+          on: { click: () => { if (showRef) set.delete(key); else set.add(key); paint(); } },
+        }) : null));
+      box.appendChild(mkTable(rows));
+    };
+    paint();
+    return box;
+  }
+  function krbBox(k, key) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(textCell(_t("Realm"), k.realm, "mono"));
+    g.appendChild(textCell(_t("Principal"), k.principal, "mono"));
+    g.appendChild(textCell(_t("Transport"), k.transport ? String(k.transport).toUpperCase() : ""));
+    g.appendChild(kvCellNode(_t("Pre-authentication required"),
+      k.preauthRequired === false ? el("span", { class: "v-bad", text: _t("no — AS-REP roastable") })
+        : k.preauthRequired === true ? el("span", { class: "v-good", text: _t("yes") }) : el("span", { class: "v-unk", text: "—" }),
+      _t("Without pre-authentication anyone can request an AS-REP encrypted with the user's key and crack the password offline (AS-REP roasting)")));
+    const sk = durSecs(k.clockSkew);
+    g.appendChild(textCell(_t("Clock skew"), k.clockSkew, sk === null ? "mono" : Math.abs(sk) > 300 ? "mono v-bad" : Math.abs(sk) > 60 ? "mono v-warn" : "mono v-good",
+      _t("KDC time minus local time; more than 5 minutes breaks Kerberos authentication")));
+    g.appendChild(textCell(_t("Server time"), k.serverTime ? (fmtDate(k.serverTime) || k.serverTime) : "", "mono"));
+    const out = [g];
+    const kv = kvList();
+    kv.add(_t("Principal status"), k.principalStatus);
+    kv.add(_t("Pre-auth encryption types"), isArr(k.preauthEtypes) ? chips(k.preauthEtypes) : null, null, _t("Keys the KDC holds for the principal (PA-ETYPE-INFO2)"));
+    kv.add(_t("Salt"), k.salt, "mono");
+    out.push(kv);
+    if (isArr(k.etypes)) {
+      out.push(subCollapsible(_t("Encryption types (etypes)"), k.etypes.length, true, refusedToggleTable(KRB_REFUSED, key, k.etypes, (rows) => dataTable({
+        key: key + ":krb", rows,
+        cols: [
+          { h: "ID", type: "num", get: (x) => x.id },
+          { h: _t("Name"), get: (x) => x.name },
+          { h: _t("Accepted"), type: "bool", get: (x) => !!x.supported },
+          { h: _t("Strength"), type: "str", get: (x) => x.strength },
+          { h: _t("Quantum"), type: "q", get: (x) => x.quantum },
+          { h: _t("Note"), get: (x) => x.note },
+        ],
+        row: (x) => {
+          const bad = x.supported && (x.strength === "weak" || x.strength === "insecure");
+          return el("tr", { class: bad ? "row-bad" : x.supported ? null : "row-dim" },
+            td(String(x.id), "num mono"),
+            td(x.name || "", "mono"),
+            td(acceptPill(!!x.supported, bad), "nowrap"),
+            td(strPill(x.strength)),
+            td(qPill(x.quantum, "—")),
+            td(x.note || "", "dim"));
+        },
+      }))));
+    }
+    if (k.error) out.push(el("p", { class: "error", text: _t("Kerberos error: {err}", { err: k.error }) }));
+    return sub("Kerberos", null, out);
+  }
+
+  // ------------------------------------------------------------ SNMP
+  const snmpOpen = (m) => !!m && (isArr(m.v1Communities) || isArr(m.v2cCommunities));
+  function communityPills(list) {
+    return el("span", { class: "pill-row" }, list.map((c) => el("span", { class: "vstat vs-bad mono", text: c, title: _t("Accepted community string (sent in clear text)") })));
+  }
+  function snmpBox(m) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell(_t("SNMPv3 available"), !!m.v3, { good: true, bad: "warn", tip: _t("Unauthenticated SNMPv3 engine discovery (RFC 3414) answered") }));
+    g.appendChild(kvCellNode(_t("SNMPv1 communities"), isArr(m.v1Communities) ? communityPills(m.v1Communities) : el("span", { class: "v-good", text: _t("none accepted") })));
+    g.appendChild(kvCellNode(_t("SNMPv2c communities"), isArr(m.v2cCommunities) ? communityPills(m.v2cCommunities) : el("span", { class: "v-good", text: _t("none accepted") })));
+    const kv = kvList();
+    kv.add(_t("Engine ID"), m.engineId, "mono");
+    kv.add(_t("Enterprise (vendor)"), m.engineEnterprise);
+    kv.add(_t("Engine ID format"), m.engineFormat ? [m.engineFormat, m.engineData ? el("span", { class: "mono", text: " · " + m.engineData }) : null] : (m.engineData || null),
+      null, _t("The engine ID can disclose a MAC address, IP address or vendor"));
+    if (m.engineBoots) kv.add(_t("Engine boots"), fmtNum(m.engineBoots));
+    kv.add(_t("Engine uptime"), m.engineUptime);
+    kv.add("sysDescr", m.sysDescr ? el("pre", { class: "sysdescr", text: m.sysDescr }) : null);
+    return sub("SNMP", null, g, kv,
+      isArr(m.v1Communities) || isArr(m.v2cCommunities) ? el("p", { class: "note v-bad", text: _t("SNMPv1/v2c community strings are passwords sent in clear text; these ones were accepted.") }) : null,
+      el("p", { class: "note", text: _t("SNMPv3 auth/priv algorithms (MD5/DES vs SHA-2/AES) cannot be determined without a valid username.") }),
+      m.error ? el("p", { class: "error", text: _t("SNMP error: {err}", { err: m.error }) }) : null);
+  }
+
+  // ------------------------------------------------------------ OpenVPN
+  function ovpnBox(o) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(textCell(_t("Transport"), o.transport ? String(o.transport).toUpperCase() : ""));
+    g.appendChild(kvCellNode(_t("Answers unauthenticated reset"), o.responded
+      ? el("span", { class: "v-warn", text: _t("yes — control channel not HMAC-protected") })
+      : el("span", { class: "v-good", text: _t("no — tls-auth / tls-crypt likely in use (or port filtered)") }),
+      _t("Reaction to an unauthenticated P_CONTROL_HARD_RESET_CLIENT_V2 packet")));
+    g.appendChild(boolCell(_t("TLS analysed through control channel"), !!o.tlsScanned, { good: null }));
+    return sub("OpenVPN", null, g,
+      el("p", { class: "note", text: _t("Data-channel ciphers (data-ciphers) are negotiated after authentication and are not visible.") }),
+      o.error ? el("p", { class: "error", text: _t("OpenVPN error: {err}", { err: o.error }) }) : null);
   }
 
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
@@ -1135,8 +1314,24 @@
       }
       if (s.dns && (s.dns.zone || s.protocol === "dnssec")) { const st = dnssecState(s.dns); meta.push(el("span", { class: "vstat " + st.cls, text: st.text, title: st.tip })); }
       if (s.dns && s.dns.openResolver) meta.push(el("span", { class: "vstat vs-bad", text: _t("open resolver") }));
+      if (s.smb) {
+        if (s.smb.maxDialect) meta.push(el("span", { class: "mono", text: s.smb.maxDialect }));
+        if (s.smb.smb1) meta.push(el("span", { class: "vstat vs-bad", text: "SMBv1", title: _t("SMB 1 is the protocol attacked by EternalBlue / WannaCry") }));
+        if (!s.smb.signingRequired) meta.push(el("span", { class: "vstat vs-warn", text: _t("signing not required") }));
+      }
+      if (s.kerberos) {
+        if (s.kerberos.realm) meta.push(el("span", { class: "mono", text: s.kerberos.realm }));
+        if (s.kerberos.preauthRequired === false) meta.push(el("span", { class: "vstat vs-bad", text: _t("AS-REP roastable") }));
+        if (krbWeak(s.kerberos)) meta.push(el("span", { class: "vstat vs-bad", text: "RC4/DES" }));
+      }
     } else {
       meta.push(el("span", { text: _v("proto", s.protocol || "unknown") }));
+    }
+    if (s.openvpn && s.openvpn.responded) meta.push(el("span", { class: "vstat vs-warn", text: _t("no tls-auth / tls-crypt"), title: _t("yes — control channel not HMAC-protected") }));
+    if (s.snmp) {
+      const comm = (s.snmp.v1Communities || []).concat(s.snmp.v2cCommunities || []);
+      if (comm.length) meta.push(el("span", { class: "vstat vs-bad", text: _t("community: {c}", { c: comm.join(", ") }) }));
+      if (s.snmp.v3) meta.push(el("span", { class: "tag tag-active", text: "SNMPv3" }));
     }
     meta.push(certExpiryMeta(s));
     // count pills cover low..critical; show a single pill when the worst is only info/ok
@@ -1175,6 +1370,10 @@
       if (s.ike) body.appendChild(ikeBox(s.ike, key));
       if (s.dns && (s.protocol === "dns" || !s.dns.zone)) body.appendChild(dnsServerBox(s.dns));
       if (s.dns && (s.dns.zone || s.protocol === "dnssec")) body.appendChild(dnssecBox(s.dns, key));
+      if (s.smb) body.appendChild(smbBox(s.smb, key));
+      if (s.kerberos) body.appendChild(krbBox(s.kerberos, key));
+      if (s.snmp) body.appendChild(snmpBox(s.snmp));
+      if (s.openvpn) body.appendChild(ovpnBox(s.openvpn));
       if (s.tls && isArr(s.tls.vulnerabilities)) {
         const vs = s.tls.vulnerabilities;
         const nInc = vs.filter((v) => v.status === "inconclusive").length;
@@ -1290,6 +1489,10 @@
   // for services (svc), file items (item) and mail domains (mail). A kind
   // without a predicate is hidden while that tile filter is active.
   const PQ_OK = (q) => q === "pq-hybrid" || q === "post-quantum";
+  // missingInt: the server omits intermediates (AIA-fetched copies are
+  // reported, or a "chain" finding says so; titles may come back translated).
+  const missingInt = (s) => (!!s.tls && isArr(s.tls.missingIntermediates)) ||
+    (s.findings || []).some((f) => f.category === "chain" && /^(missing intermediate|incomplete|saknat? mellancertifikat|ofullständig)/i.test(f.title || ""));
   const hasSev = (findings, sev) => (findings || []).some((f) => (f.severity || "info") === sev);
   const expirySoon = (findings) => (findings || []).some((f) => f.category === "expiry" && (f.severity === "medium" || f.severity === "high"));
   function tileDefs(r) {
@@ -1315,6 +1518,28 @@
         const n = svcs.filter(pr).length;
         add({ id: "ikev1", n, label: N_("IKEv1 enabled"), tip: N_("IKE responders still answering IKEv1 (deprecated by RFC 9395)"), cls: n ? "stat-bad" : "stat-good", svc: pr });
       }
+      if (svcs.some((s) => s.smb)) {
+        const v1 = (s) => !!s.smb && !!s.smb.smb1, ns = (s) => !!s.smb && !s.smb.signingRequired;
+        const n1 = svcs.filter(v1).length, n2 = svcs.filter(ns).length;
+        add({ id: "smbv1", n: n1, label: N_("SMBv1 enabled"), tip: N_("SMB servers still accepting SMB 1 (EternalBlue / WannaCry class)"), cls: n1 ? "stat-bad" : "stat-good", svc: v1 });
+        add({ id: "smb-nosign", n: n2, label: N_("SMB signing not required"), tip: N_("SMB servers that do not require signing (NTLM relay possible)"), cls: n2 ? "stat-warn" : "stat-good", svc: ns });
+      }
+      if (svcs.some((s) => s.snmp)) {
+        const pr = (s) => snmpOpen(s.snmp);
+        const n = svcs.filter(pr).length;
+        add({ id: "snmp-open", n, label: N_("SNMP v1/v2c open"), tip: N_("SNMP agents accepting a v1/v2c community string (clear-text password)"), cls: n ? "stat-bad" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.openvpn)) {
+        const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
+        const n = svcs.filter(pr).length;
+        add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.kerberos)) {
+        const wk = (s) => krbWeak(s.kerberos), ar = (s) => !!s.kerberos && s.kerberos.preauthRequired === false;
+        const n1 = svcs.filter(wk).length, n2 = svcs.filter(ar).length;
+        add({ id: "krb-weak", n: n1, label: N_("Kerberos RC4/DES"), tip: N_("KDCs accepting RC4-HMAC or DES encryption types"), cls: n1 ? "stat-bad" : "stat-good", svc: wk });
+        add({ id: "asrep", n: n2, label: N_("AS-REP roastable"), tip: N_("Principals without Kerberos pre-authentication (offline password cracking)"), cls: n2 ? "stat-bad" : "stat-good", svc: ar });
+      }
       const isZone = (s) => !!s.dns && !!(s.dns.zone || s.protocol === "dnssec");
       if (svcs.some(isZone)) {
         const pr = (s) => isZone(s) && !(s.dns.signed && s.dns.secure);
@@ -1332,6 +1557,10 @@
           cls: n ? (tlsRank(v) <= 1 ? "stat-bad" : legacy ? "stat-warn" : "stat-good") : "",
           svc: (s) => !!s.tls && (s.tls.protocols || []).some((p) => p.supported && p.name === v),
         });
+      }
+      if (tls) {
+        const n = svcs.filter(missingInt).length;
+        add({ id: "missing-int", n, label: N_("missing intermediates"), tip: N_("TLS services that do not send their intermediate certificate(s)"), cls: n ? "stat-warn" : "stat-good", svc: missingInt });
       }
       const pq = typeof S.pqKeyExchange === "number" ? S.pqKeyExchange : 0;
       const kexSvcs = svcs.filter((s) => s.tls || s.ssh || s.ike).length;
@@ -1787,7 +2016,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -1825,8 +2054,9 @@
   // ------------------------------------------------------------------- scan
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
-    "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail"];
+    "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
+    "check-snmp", "check-openvpn", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {
@@ -1905,6 +2135,12 @@
       disable,
       lang: LANG,
     };
+    const krbRealm = $("krb-realm").value.trim(), krbUser = $("krb-user").value.trim();
+    if (krbRealm) body.krbRealm = krbRealm;
+    if (krbUser) body.krbUser = krbUser;
+    if (!$("aia").checked) body.noAia = true;
+    const comms = $("snmp-communities").value.split(",").map((x) => x.trim()).filter(Boolean);
+    if (comms.length) body.snmpCommunities = comms;
     scanBtn.disabled = true;
     say(scanStatus, "Starting…");
     scanJob.error(null);

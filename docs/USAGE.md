@@ -24,6 +24,10 @@ Flags may appear before or after targets.
 | `host:53` | DNS server checks (open resolver, TCP, EDNS, DNSSEC validation, version) |
 | `host:500`, `host:4500` | IKE probes |
 | `host:3389` | RDP security negotiation, then TLS over RDP |
+| `smb://host[:port]`, `host:445` | SMB checks |
+| `kerberos://REALM@kdc[:port]`, `krb://kdc`, `host:88` | Kerberos KDC checks (realm from the target, `--krb-realm`, or the host name) |
+| `snmp://host[:port]`, `host:161` | SNMP checks (UDP) |
+| `openvpn://host[:port]`, `host:1194` | OpenVPN over UDP, then TCP; `openvpn+udp://` / `openvpn+tcp://` pick one transport |
 | `10.0.0.0/28`, `10.0.0.1-20`, `10.0.0.*`, `2001:db8::1-2001:db8::ff` | ranges |
 
 Use `--targets-file FILE` (or `-iL`) to read targets one per line (`-` reads
@@ -33,8 +37,11 @@ stdin; `#` starts a comment).
 
 | Flag | Default | Description |
 |---|---|---|
-| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53 and IKE UDP 500/4500) |
-| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `mail`. A skipped endpoint is listed with "… checks disabled" |
+| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500 and OpenVPN 1194) |
+| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `mail`. A skipped endpoint is listed with "… checks disabled" |
+| `--krb-realm` / `--krb-user` | derived / `Administrator`, then `krbtgt` | Kerberos realm and principal used for the AS-REQ probes |
+| `--snmp-communities` | `public` | comma-separated SNMPv1/v2c community strings to try (read-only GetRequest for sysDescr) |
+| `--no-aia` | | do not download missing intermediates from AIA caIssuers URLs (scans and file bundles) |
 | `--resolver` | system resolver | resolver for `dnssec:` targets (`host` or `host:port`) |
 | `--sig-expiry-warn` / `--sig-expiry-crit` | `3` / `1` | soft and hard limits, in days, for DNSSEC signature (RRSIG) expiry |
 | `--protocol` | `auto` | `auto`, `tls` or `ssh`. `auto` uses SSH on 22/2222, STARTTLS on its known ports, and otherwise reads the server greeting |
@@ -197,6 +204,81 @@ The resolver must return the zone's SOA. If it doesn't (some DNS proxies
 answer only A/AAAA queries), the check reports an error instead of a false
 "unsigned".
 
+## SMB, Kerberos and chain ratings
+
+**SMB**
+
+| Finding | Severity |
+|---|---|
+| SMBv1 enabled | high |
+| Signing disabled | high |
+| End-of-life Windows (from the NTLM version) | high |
+| Signing not required | medium |
+| No SMB 3.x | medium |
+| SMB 3.1.1 missing | low |
+| Only AES-CCM ciphers | low |
+| No 256-bit encryption | info |
+| NTLM offered | info |
+| Host details disclosed via NTLM | info |
+
+**Kerberos**
+
+| Finding | Severity |
+|---|---|
+| Pre-authentication not required (AS-REP roastable) | high |
+| DES etypes | high |
+| RC4 / 3DES etypes | medium |
+| Clock skew over 5 minutes | medium |
+| No AES-SHA2 (RFC 8009) etypes | info |
+
+If the probe principal doesn't exist, etypes can't be enumerated. Use `--krb-user` with a known account.
+
+## SNMP and OpenVPN ratings
+
+**SNMP**
+
+| Finding | Severity |
+|---|---|
+| SNMPv1 / v2c read access with a community string | high |
+| Only community-based SNMP (no SNMPv3) | medium |
+| SNMPv3 enabled; auth/priv algorithms can't be verified without credentials | info |
+| Engine ID discloses a MAC / IP address | info |
+| sysDescr disclosed | info |
+
+SNMPv3 discovery is unauthenticated, so it can't tell whether users are set
+up with MD5/SHA-1 and DES or with SHA-2 and AES. Check the agent
+configuration for that.
+
+**OpenVPN**
+
+| Finding | Severity |
+|---|---|
+| Control channel answers an unauthenticated reset (no tls-auth / tls-crypt) | medium |
+| No answer to the reset (consistent with tls-auth / tls-crypt) | ok |
+| Data-channel ciphers not visible | info |
+
+When the server answers, the full TLS analysis runs through the control
+channel: versions, cipher suites, groups, certificate chain and
+vulnerability probes. The data-channel ciphers (`data-ciphers`) are only
+negotiated after authentication, so they can't be seen.
+
+**Certificate chain**
+
+| Finding | Severity |
+|---|---|
+| Expired intermediate | critical |
+| Distrusted CA | high (and grade T) |
+| Intermediate not a CA, or without keyCertSign | high |
+| Path length violated | high |
+| Intermediate EKU excludes serverAuth | high |
+| Signature does not verify against the next certificate | high |
+| Intermediate not yet valid | high |
+| Missing intermediate (grade capped at B) | medium |
+| Expired unused certificate (cross-sign) | medium |
+| Chain order incorrect, duplicate or extraneous certificate | low |
+| Intermediate expires before the leaf | low |
+| Root included | info |
+
 ## Certificate cache
 
 Every served certificate chain (one entry per key type per `host:port`),
@@ -254,7 +336,7 @@ See `internal/model/model.go`.
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/scan` | start a scan. Body: `{targets, ports, protocol, starttls, sni, mode: "full" or "quick", timeoutSec, concurrency (1–256), expiryWarnDays, expiryCritDays, safe, noCache, disable: ["rdp","ike","dns",…], resolver}`. Returns `{id}` |
+| `POST /api/scan` | start a scan. Body: `{targets, ports, protocol, starttls, sni, mode: "full" or "quick", timeoutSec, concurrency (1–256), expiryWarnDays, expiryCritDays, safe, noCache, disable: ["rdp","ike","dns","smb","kerberos","snmp","openvpn",…], resolver, krbRealm, krbUser, snmpCommunities: [..], noAia, lang}`. Returns `{id}` |
 | `GET /api/jobs/{id}` | `{status, done, total, log[], result}` |
 | `POST /api/jobs/{id}/cancel` | cancel a running scan |
 | `POST /api/files` | multipart upload: `files` parts and/or a `pem` text field; optional `expiryWarnDays`, `expiryCritDays`, `noCache`. Returns `{id, result}` |
@@ -273,15 +355,6 @@ anyone who can reach it can make the host scan arbitrary targets.
 Not implemented yet. These are the crypto-bearing services where scanning
 pays off most:
 
-- **SMB (TCP 445)**: SMBv1 enabled, message signing not required, SMB 3
-  encryption, NTLMv1. These cause frequent real-world compromises.
-- **Kerberos (TCP/UDP 88)**: the encryption types an AS-REQ reveals
-  (RC4-HMAC/DES still enabled, which enables Kerberoasting), and
-  pre-authentication not required (AS-REP roasting).
-- **SNMPv3 (UDP 161)**: engine discovery; MD5/SHA-1 authentication and DES
-  privacy. SNMPv1/v2c community strings in clear text.
-- **OpenVPN (UDP/TCP 1194)**: TLS control channel, tls-auth/tls-crypt
-  presence, legacy ciphers (BF-CBC).
 - **WireGuard (UDP 51820)**: presence only; its fixed Noise suite is not
   post-quantum unless a PSK is used.
 - **QUIC / HTTP/3 (UDP 443)**: TLS 1.3 inside QUIC, and ML-KEM support
