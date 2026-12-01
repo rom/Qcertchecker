@@ -46,6 +46,8 @@ func sample() *model.ScanResult {
 			{Host: "dc1.example.com", Port: 389, Protocol: "ldap", LDAP: &model.LDAPResult{RootDSE: true, Vendor: "Microsoft Active Directory", Versions: []string{"LDAPv3"}, DomainLevel: "Windows Server 2016"}},
 			{Host: "sql.example.com", Port: 1433, Protocol: "mssql", MSSQL: &model.MSSQLResult{Product: "SQL Server 2022", Version: "16.0.1000", Encryption: "required (ENCRYPT_REQ)", EncryptionCode: 3, TDS8: true}},
 			{Host: "radius.example.com", Port: 2083, Protocol: "radsec", RadSec: &model.RadSecResult{ClientCertRequested: true, AcceptableCAs: []string{"CN=RADIUS CA"}}},
+			{Host: "mongo.example.com", Port: 27017, Protocol: "mongodb", MongoDB: &model.MongoDBResult{Plaintext: true, Version: "7.0", MaxWireVersion: 21}},
+			{Host: "cache.example.com", Port: 6379, Protocol: "redis", Redis: &model.RedisResult{Plaintext: true, Server: "Valkey", Version: "8.0.1", Reply: "+PONG"}},
 			{Host: "bmc.example.com", Port: 623, Protocol: "ipmi", IPMI: &model.IPMIResult{IPMI20: true, AuthTypes: []string{"MD5"}, AnonymousLogin: true, Vendor: "Supermicro"}},
 		},
 		Files: []model.FileResult{{Name: "a.pem", Size: 10, Format: "PEM", Items: []model.CertInfo{cert}, Errors: []string{"bad block"}}},
@@ -66,7 +68,7 @@ func TestAllFormats(t *testing.T) {
 		switch f {
 		case "json":
 			var back model.ScanResult
-			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 17 {
+			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 19 {
 				t.Fatalf("json roundtrip: %v", err)
 			}
 		case "html":
@@ -77,7 +79,8 @@ func TestAllFormats(t *testing.T) {
 				!strings.Contains(out, "&lt;public&gt;") || !strings.Contains(out, "<h3>OpenVPN</h3>") || !strings.Contains(out, "AAAA&#43;bbb=") || !strings.Contains(out, "max_idle_timeout") ||
 				!strings.Contains(out, "<h3>NTS-KE</h3>") || !strings.Contains(out, "Supermicro") ||
 				!strings.Contains(out, "<h3>VNC</h3>") || !strings.Contains(out, "Microsoft Active Directory") ||
-				!strings.Contains(out, "SQL Server 2022") || !strings.Contains(out, "CN=RADIUS CA") {
+				!strings.Contains(out, "SQL Server 2022") || !strings.Contains(out, "CN=RADIUS CA") ||
+				!strings.Contains(out, "<h3>MongoDB</h3>") || !strings.Contains(out, "<h3>Valkey</h3>") {
 				t.Fatal("html missing content")
 			}
 		case "pdf":

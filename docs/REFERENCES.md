@@ -187,6 +187,16 @@ documents.
 - RFC 6614 (TLS Encryption for RADIUS: mutual authentication, port 2083), RFC 7360 (RADIUS over DTLS), RFC 9765 (RADIUS/1.1 via ALPN, removing MD5).
 - RFC 9765 and the IETF RADEXT drafts on deprecating insecure transports (BlastRADIUS, CVE-2024-3596, showed the MD5 Response Authenticator weakness).
 
+## MongoDB
+
+- MongoDB Wire Protocol (OP_MSG, legacy OP_QUERY/OP_REPLY), the `hello`/`isMaster` handshake (maxWireVersion per release), BSON specification (bsonspec.org).
+- MongoDB Security Checklist: enable access control, `net.tls.mode: requireTLS`, X.509 client authentication; MongoDB support policy (6.0 EOL July 2025, 7.0 EOL August 2026).
+
+## Redis / Valkey
+
+- RESP protocol specification; Redis Security (protected mode, `requirepass`, ACLs since 6.0) and TLS (`tls-port`, `tls-auth-clients`, `port 0`).
+- Valkey documentation (fork of Redis 7.2.4, `valkey_version` in INFO).
+
 ## Certificate chains
 
 - RFC 5280 §4.2.1.9 (basicConstraints, pathLen), §4.2.1.3 (keyUsage), §4.2.2.1 (AIA caIssuers), §6 (path validation).

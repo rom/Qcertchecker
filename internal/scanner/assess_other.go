@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -783,4 +784,79 @@ func radsecFindings(r *model.RadSecResult, t *model.TLSResult) []model.Finding {
 func AssessRadSecOnly(s *model.ServiceResult) {
 	s.Quantum = &model.QuantumSummary{Verdict: "RadSec's protection is its TLS; its key exchange could not be determined."}
 	finishGraded(s, radsecFindings(s.RadSec, nil), nil, nil)
+}
+
+// databaseFindings rates MongoDB / Redis transport security and access.
+func databaseFindings(s *model.ServiceResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, cat, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
+	}
+	if m := s.MongoDB; m != nil {
+		if m.AuthRequired != nil && !*m.AuthRequired || m.PlainAuthRequired != nil && !*m.PlainAuthRequired {
+			add(model.SevCritical, "mongodb", "MongoDB without authentication", fmt.Sprintf("An unauthenticated client could list the databases (%d). Enable access control (security.authorization: enabled) and create users.", m.Databases))
+		} else if m.AuthRequired != nil {
+			add(model.SevOK, "mongodb", "MongoDB requires authentication", "listDatabases was refused without credentials ("+m.AuthError+").")
+		}
+		switch {
+		case !m.TLS:
+			add(model.SevHigh, "mongodb", "MongoDB without TLS", "Queries and documents travel in clear text (SCRAM protects the password itself, not the session). Set net.tls.mode: requireTLS.")
+		case m.Plaintext:
+			add(model.SevMedium, "mongodb", "MongoDB also accepts unencrypted connections", "TLS is offered but not required (allowTLS/preferTLS). Set net.tls.mode: requireTLS.")
+		default:
+			add(model.SevOK, "mongodb", "MongoDB requires TLS", "Unencrypted connections are refused.")
+		}
+		if m.ClientCertRequested {
+			add(model.SevInfo, "mongodb", "MongoDB requests client certificates", "X.509 client authentication / tls.CAFile is configured.")
+		}
+		switch v := m.MaxWireVersion; {
+		case v > 0 && v < 17:
+			add(model.SevHigh, "mongodb", "End-of-life MongoDB version ("+m.Version+")", "Releases before 6.0 no longer receive security fixes.")
+		case v >= 17 && v < 25:
+			add(model.SevMedium, "mongodb", "Outdated MongoDB version ("+m.Version+")", "MongoDB 6.0 reached end of life in July 2025 and 7.0 in August 2026; upgrade to 8.0.")
+		}
+		if len(m.Compression) > 0 {
+			add(model.SevInfo, "mongodb", "Wire compression offered", strings.Join(m.Compression, ", ")+": compression of TLS traffic that mixes secrets with attacker-influenced data can leak them (CRIME-style).")
+		}
+	}
+	if rd := s.Redis; rd != nil {
+		name := "Redis"
+		if rd.Server == "Valkey" {
+			name = "Valkey"
+		}
+		switch {
+		case rd.AuthRequired != nil && !*rd.AuthRequired && !rd.ClientCertRequested:
+			add(model.SevCritical, "redis", name+" without authentication", "PING succeeded without credentials: anyone who can reach the port can read and modify all data (and often execute code via CONFIG/MODULE). Set requirepass or ACL users, and bind to private interfaces.")
+		case rd.AuthRequired != nil && !*rd.AuthRequired:
+			add(model.SevMedium, "redis", name+" without a password (client certificate required)", "Access is controlled only by the TLS client certificate; add ACL users for defence in depth.")
+		case rd.AuthRequired != nil:
+			add(model.SevOK, "redis", name+" requires authentication", rd.Reply)
+		}
+		if rd.ProtectedMode {
+			add(model.SevInfo, "redis", name+" in protected mode", "The server refuses remote clients because no password is set; it is not usable remotely, but enabling remote access without a password would expose it.")
+		}
+		switch {
+		case !rd.TLS:
+			add(model.SevHigh, "redis", name+" without TLS", "AUTH passwords and all data travel in clear text. Configure tls-port and disable the plain port (port 0).")
+		case rd.Plaintext:
+			add(model.SevMedium, "redis", name+" also accepts unencrypted connections", "Disable the plain port (port 0) so only TLS is used.")
+		default:
+			add(model.SevOK, "redis", name+" requires TLS", "Unencrypted connections are refused.")
+		}
+		if rd.TLS && !rd.ClientCertRequested {
+			add(model.SevLow, "redis", name+" TLS without client certificates", "tls-auth-clients is off; clients are authenticated only by password.")
+		}
+		if rd.Version != "" {
+			if major, _ := strconv.Atoi(strings.SplitN(rd.Version, ".", 2)[0]); rd.Server == "Redis" && major > 0 && major < 6 {
+				add(model.SevHigh, "redis", "Redis "+rd.Version+" is end of life", "Redis before 6.0 has no TLS or ACL support and no security fixes.")
+			}
+		}
+	}
+	return f
+}
+
+// AssessDatabaseOnly grades MongoDB / Redis without a TLS analysis.
+func AssessDatabaseOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "Without TLS the connection has no cryptographic protection."}
+	finishGraded(s, databaseFindings(s), nil, nil)
 }

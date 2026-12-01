@@ -258,6 +258,12 @@ func writeMarkdown(w io.Writer, r *model.ScanResult, lang string) error {
 		if rs := s.RadSec; rs != nil {
 			fmt.Fprintf(&b, l("**RadSec:** client certificate required %v · RADIUS/1.1 %v · accepted CAs %s\n\n"), rs.ClientCertRequested, rs.RADIUS11, strings.Join(rs.AcceptableCAs, "; "))
 		}
+		if m := s.MongoDB; m != nil {
+			fmt.Fprintf(&b, l("**MongoDB:** version %s · TLS %v · unencrypted %v · client cert requested %v · auth required %s\n\n"), m.Version, m.TLS, m.Plaintext, m.ClientCertRequested, l(boolp(m.AuthRequired)))
+		}
+		if rd := s.Redis; rd != nil {
+			fmt.Fprintf(&b, l("**Redis:** %s %s · TLS %v · unencrypted %v · client cert requested %v · auth required %s\n\n"), rd.Server, rd.Version, rd.TLS, rd.Plaintext, rd.ClientCertRequested, l(boolp(rd.AuthRequired)))
+		}
 		if k := s.KRB; k != nil {
 			fmt.Fprintf(&b, l("**Kerberos:** realm %s · principal %s (%s) · clock skew %s\n\n| Etype | Supported | Strength |\n|---|---|---|\n"), k.Realm, k.Principal, k.PrincipalStatus, k.ClockSkew)
 			for _, e := range k.Etypes {

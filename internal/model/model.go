@@ -608,6 +608,8 @@ type ServiceResult struct {
 	LDAP      *LDAPResult      `json:"ldap,omitempty"`
 	MSSQL     *MSSQLResult     `json:"mssql,omitempty"`
 	RadSec    *RadSecResult    `json:"radsec,omitempty"`
+	MongoDB   *MongoDBResult   `json:"mongodb,omitempty"`
+	Redis     *RedisResult     `json:"redis,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`
@@ -936,4 +938,38 @@ type RadSecResult struct {
 	AcceptableCAs       []string `json:"acceptableCas,omitempty"`
 	RADIUS11            bool     `json:"radius11,omitempty"` // ALPN radius/1.1 (RFC 9765)
 	Error               string   `json:"error,omitempty"`
+}
+
+// MongoDBResult is a MongoDB transport and access check.
+type MongoDBResult struct {
+	TLS                 bool     `json:"tls"`       // TLS handshake accepted
+	Plaintext           bool     `json:"plaintext"` // unencrypted connections accepted
+	ClientCertRequested bool     `json:"clientCertRequested,omitempty"`
+	MaxWireVersion      int      `json:"maxWireVersion,omitempty"`
+	Version             string   `json:"version,omitempty"` // release estimated from the wire version
+	ReplicaSet          string   `json:"replicaSet,omitempty"`
+	Mongos              bool     `json:"mongos,omitempty"`
+	Compression         []string `json:"compression,omitempty"`
+	// AuthRequired: listDatabases refused without credentials (over TLS
+	// when TLS works, else unencrypted). PlainAuthRequired is the same over
+	// an unencrypted connection.
+	AuthRequired      *bool  `json:"authRequired,omitempty"`
+	PlainAuthRequired *bool  `json:"plainAuthRequired,omitempty"`
+	AuthError         string `json:"authError,omitempty"`
+	Databases         int    `json:"databases,omitempty"` // count only, when readable without auth
+	Error             string `json:"error,omitempty"`
+}
+
+// RedisResult is a Redis / Valkey transport and access check.
+type RedisResult struct {
+	TLS                 bool   `json:"tls"`
+	Plaintext           bool   `json:"plaintext"`
+	ClientCertRequested bool   `json:"clientCertRequested,omitempty"`
+	AuthRequired        *bool  `json:"authRequired,omitempty"`
+	ProtectedMode       bool   `json:"protectedMode,omitempty"`
+	Server              string `json:"server,omitempty"` // Redis or Valkey
+	Version             string `json:"version,omitempty"`
+	Mode                string `json:"mode,omitempty"` // standalone, cluster, sentinel
+	Reply               string `json:"reply,omitempty"`
+	Error               string `json:"error,omitempty"`
 }

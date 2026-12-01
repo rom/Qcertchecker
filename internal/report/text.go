@@ -436,6 +436,12 @@ func textService(t *tw, s model.ServiceResult) {
 	if s.RadSec != nil {
 		textRadSec(t, s.RadSec)
 	}
+	if s.MongoDB != nil {
+		textMongo(t, s.MongoDB)
+	}
+	if s.Redis != nil {
+		textRedis(t, s.Redis)
+	}
 	if len(s.Findings) > 0 {
 		t.f(t.l("  %s\n"), t.c(cBold, t.l("Findings")))
 		for _, f := range s.Findings {
@@ -971,5 +977,38 @@ func textRadSec(t *tw, r *model.RadSecResult) {
 	t.f(t.l("  %s client certificate required: %s  RADIUS/1.1: %s\n"), t.c(cBold, t.l("RadSec:")), t.on(r.ClientCertRequested), t.on(r.RADIUS11))
 	if len(r.AcceptableCAs) > 0 {
 		t.f(t.l("  Accepted client CAs: %s\n"), strings.Join(r.AcceptableCAs, "; "))
+	}
+}
+
+func boolp(b *bool) string {
+	if b == nil {
+		return "—"
+	}
+	if *b {
+		return "yes"
+	}
+	return "no"
+}
+
+func textMongo(t *tw, r *model.MongoDBResult) {
+	t.f(t.l("  %s version %s (wire %d)  TLS: %s  unencrypted: %s  client cert requested: %s  auth required: %s\n"), t.c(cBold, t.l("MongoDB:")),
+		dash(r.Version), r.MaxWireVersion, t.on(r.TLS), t.on(r.Plaintext), t.on(r.ClientCertRequested), t.l(boolp(r.AuthRequired)))
+	if r.ReplicaSet != "" {
+		t.f(t.l("  Replica set %s\n"), r.ReplicaSet)
+	}
+	if r.Error != "" {
+		t.f("  %s\n", t.c(cDim, r.Error))
+	}
+}
+
+func textRedis(t *tw, r *model.RedisResult) {
+	name := r.Server
+	if name == "" {
+		name = "Redis"
+	}
+	t.f(t.l("  %s %s %s  TLS: %s  unencrypted: %s  client cert requested: %s  auth required: %s  PING: %s\n"), t.c(cBold, name+":"),
+		r.Version, r.Mode, t.on(r.TLS), t.on(r.Plaintext), t.on(r.ClientCertRequested), t.l(boolp(r.AuthRequired)), dash(r.Reply))
+	if r.Error != "" {
+		t.f("  %s\n", t.c(cDim, r.Error))
 	}
 }

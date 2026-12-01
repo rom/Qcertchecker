@@ -329,3 +329,31 @@ func TestMSSQLRadSecAssess(t *testing.T) {
 		t.Error(titles)
 	}
 }
+
+func TestMongoRedisAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"mongodb://db.example", "redis://cache.example", "rediss://cache2.example:6380", "db2.example:27017", "c3.example:6380"}})
+	if err != nil || len(jobs) != 5 || jobs[0].Proto != "mongodb" || jobs[1].Proto != "redis" || jobs[2].Port != 6380 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	f := false
+	m := model.ServiceResult{MongoDB: &model.MongoDBResult{Plaintext: true, MaxWireVersion: 13, Version: "5.0", AuthRequired: &f, Databases: 4}}
+	AssessDatabaseOnly(&m)
+	titles := findingTitles(m.Findings)
+	for _, w := range []string{"MongoDB without authentication", "MongoDB without TLS", "End-of-life MongoDB version (5.0)"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	if m.Grade != "F" {
+		t.Errorf("open MongoDB graded %s", m.Grade)
+	}
+	tr := true
+	rd := model.ServiceResult{Redis: &model.RedisResult{TLS: true, Plaintext: true, AuthRequired: &tr, Server: "Redis", Version: "5.0.7", Reply: "-NOAUTH Authentication required."}}
+	AssessDatabaseOnly(&rd)
+	titles = findingTitles(rd.Findings)
+	for _, w := range []string{"Redis requires authentication", "also accepts unencrypted", "without client certificates", "Redis 5.0.7 is end of life"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+}

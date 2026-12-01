@@ -21,6 +21,7 @@ import (
 	"github.com/rom/qcertchecker/internal/krbscan"
 	"github.com/rom/qcertchecker/internal/ldapscan"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/mongoscan"
 	"github.com/rom/qcertchecker/internal/mssqlscan"
 	"github.com/rom/qcertchecker/internal/ntsscan"
 	"github.com/rom/qcertchecker/internal/ovpnscan"
@@ -28,6 +29,7 @@ import (
 	"github.com/rom/qcertchecker/internal/quicscan"
 	"github.com/rom/qcertchecker/internal/radsecscan"
 	"github.com/rom/qcertchecker/internal/rdpscan"
+	"github.com/rom/qcertchecker/internal/redisscan"
 	"github.com/rom/qcertchecker/internal/smbscan"
 	"github.com/rom/qcertchecker/internal/snmpscan"
 	"github.com/rom/qcertchecker/internal/sshscan"
@@ -100,7 +102,7 @@ type Job struct {
 }
 
 // Checks lists the check families that can be enabled or disabled.
-var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mail"}
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "mail"}
 
 func (c Config) enabled(check string) bool {
 	for _, d := range c.Disable {
@@ -455,6 +457,10 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 			proto = "vnc"
 		case j.Port == 1433:
 			proto = "mssql"
+		case j.Port >= 27017 && j.Port <= 27019:
+			proto = "mongodb"
+		case j.Port == 6379 || j.Port == 6380:
+			proto = "redis"
 		case starttls != "":
 			proto = "tls"
 		default:
@@ -531,6 +537,8 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		return scanNTS(ctx, cfg, j, r, dialHost, ip, log)
 	case "mssql":
 		return scanMSSQL(ctx, cfg, j, r, dialHost, ip, log)
+	case "mongodb", "redis":
+		return scanDatabase(ctx, cfg, j, r, dialHost, ip, proto, log)
 	case "radsec":
 		return scanRadSec(ctx, cfg, j, r, dialHost, ip, log)
 	case "vnc":
@@ -849,6 +857,10 @@ func schemeTarget(spec string) (host, realm string, port int, proto string, ok b
 		proto, port, rest = "mssql", 1433, spec[strings.Index(spec, "://")+3:]
 	case strings.HasPrefix(l, "radsec://"):
 		proto, port, rest = "radsec", 2083, spec[9:]
+	case strings.HasPrefix(l, "mongodb://"):
+		proto, port, rest = "mongodb", 27017, spec[10:]
+	case strings.HasPrefix(l, "redis://"), strings.HasPrefix(l, "rediss://"), strings.HasPrefix(l, "valkey://"):
+		proto, port, rest = "redis", 6379, spec[strings.Index(spec, "://")+3:]
 	default:
 		return "", "", 0, "", false
 	}
@@ -1135,6 +1147,57 @@ func scanRadSecWith(ctx context.Context, cfg Config, j Job, r model.ServiceResul
 			return r
 		}
 		AssessRadSecOnly(&r)
+		return r
+	}
+	tlsscan.SortSuites(res.CipherSuites)
+	r.TLS = res
+	AssessTLS(&r)
+	log("done, grade " + r.Grade)
+	return r
+}
+
+// scanDatabase checks MongoDB or Redis: TLS and unencrypted access,
+// authentication, and the full TLS analysis when TLS is offered.
+func scanDatabase(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dialHost, ip, kind string, log func(string)) model.ServiceResult {
+	r.Protocol = kind
+	sni := sniFor(cfg, j.Host)
+	var tlsOn bool
+	var err error
+	switch kind {
+	case "mongodb":
+		r.Service = "mongodb"
+		log("MongoDB TLS, handshake and authentication probes")
+		var res *model.MongoDBResult
+		res, err = mongoscan.Scan(ctx, dialHost, j.Port, mongoscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, SNI: sni})
+		if err == nil {
+			r.MongoDB, tlsOn = res, res.TLS
+		}
+	case "redis":
+		r.Service = "redis"
+		log("Redis TLS, PING and authentication probes")
+		var res *model.RedisResult
+		res, err = redisscan.Scan(ctx, dialHost, j.Port, redisscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, SNI: sni})
+		if err == nil {
+			r.Redis, tlsOn = res, res.TLS
+		}
+	}
+	if err != nil {
+		r.Error = err.Error()
+		if isConnErr(err) && !strings.Contains(err.Error(), "not a ") {
+			r.Protocol = "closed"
+		}
+		return r
+	}
+	if !tlsOn || !cfg.enabled("tls") {
+		AssessDatabaseOnly(&r)
+		return r
+	}
+	log("TLS scan")
+	res, err := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe, NoHTTP: true,
+		FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, Now: cfg.Now, Log: log, Dial: cfg.Dial}).Scan(ctx)
+	if err != nil && (res == nil || len(res.Chains) == 0) {
+		r.Error = "TLS: " + err.Error()
+		AssessDatabaseOnly(&r)
 		return r
 	}
 	tlsscan.SortSuites(res.CipherSuites)

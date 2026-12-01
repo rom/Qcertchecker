@@ -33,6 +33,9 @@ func AssessTLS(s *model.ServiceResult) {
 	if s.RadSec != nil {
 		f = append(f, radsecFindings(s.RadSec, s.TLS)...)
 	}
+	if s.MongoDB != nil || s.Redis != nil {
+		f = append(f, databaseFindings(s)...)
+	}
 	add := func(sev model.Severity, cat, title, detail string) {
 		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
 	}

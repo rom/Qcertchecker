@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **MongoDB checks** (TCP 27017, `mongodb://`): required/optional TLS,
+  client-certificate request, release from the wire version, anonymous
+  listDatabases (count only); full TLS analysis when TLS is offered.
+- **Redis / Valkey checks** (TCP 6379/6380, `redis://`, `rediss://`):
+  required/optional TLS, client certificates, PING authentication,
+  protected mode, version via INFO only when no auth is needed.
 - **SQL Server checks** (TCP 1433, `mssql://`): PRELOGIN version and
   encryption mode; TLS analysed inside TDS packets; TDS 8.0 strict probe;
   flags unforced encryption, end-of-life versions and the fallback
