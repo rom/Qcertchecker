@@ -1377,6 +1377,94 @@
       r.error ? el("p", { class: "error", text: _t("Redis error: {err}", { err: r.error }) }) : null);
   }
 
+  // ------------------------------------------------- revocation / CT
+  const isRevoked = (t) => !!t && !!t.revocation && ((!!t.revocation.ocsp && t.revocation.ocsp.status === "revoked") || (!!t.revocation.crl && !!t.revocation.crl.revoked));
+  const revFailing = (t) => !!t && !!t.revocation && ((!!t.revocation.ocsp && !!t.revocation.ocsp.error) || (!!t.revocation.crl && !!t.revocation.crl.error));
+  // ctState: "met" | "few" | "private" | null (no CT data)
+  function ctState(t) {
+    if (!t || !t.ct) return null;
+    if (t.chainTrusted !== true) return "private";
+    const c = t.ct;
+    return (c.embedded || 0) >= (c.required || 0) || (c.tlsExtension || 0) >= 2 ? "met" : "few";
+  }
+  const OCSP_CLS = { good: "vs-ok", revoked: "vs-bad", unknown: "vs-orange" };
+  const OCSP_TXT = { good: N_("good"), revoked: N_("revoked"), unknown: N_("unknown") };
+  function nextUpdateNode(v) {
+    const f = fmtDate(v);
+    if (!f) return null;
+    const past = Date.parse(v) < Date.now();
+    return el("span", { class: past ? "v-bad" : "", text: f + (past ? " — " + _t("expired") : "") });
+  }
+  function sigNode(valid, err) {
+    if (err) return el("span", { class: "v-bad", text: _t("invalid") + ": " + err });
+    return valid ? el("span", { class: "v-good", text: _t("valid") }) : null;
+  }
+  function revocationBox(r) {
+    const out = [];
+    out.push(el("div", { class: "kv-grid" },
+      boolCell(_t("OCSP stapled"), !!r.stapled, { good: r.mustStaple ? true : null }),
+      boolCell("Must-Staple", !!r.mustStaple, { good: null, tip: _t("TLS Feature extension (status_request) in the certificate") })));
+    if (r.mustStaple && !r.stapled) out.push(el("p", { class: "note v-bad", text: _t("The certificate requires OCSP stapling (Must-Staple) but the server did not staple a response: clients that enforce it will refuse the connection.") }));
+    if (!r.issuerKnown) out.push(el("p", { class: "note dim-err", text: _t("Revocation not checked: issuer unavailable.") }));
+    if (r.ocsp) {
+      const o = r.ocsp, kv = kvList();
+      kv.add(_t("Status"), o.status ? [el("span", { class: "vstat " + (OCSP_CLS[o.status] || "vs-na"), text: OCSP_TXT[o.status] ? _t(OCSP_TXT[o.status]) : o.status }),
+        o.revokedAt ? el("span", { class: "v-bad", text: " " + _t("revoked {date}", { date: fmtDate(o.revokedAt) }) + (o.reason ? " (" + o.reason + ")" : "") }) : null] : null);
+      kv.add(_t("Signed by"), o.signer ? _v("ocspsigner", o.signer) : null);
+      kv.add(_t("Signature"), sigNode(o.signatureValid, o.signatureError));
+      kv.add(_t("Produced"), fmtDate(o.producedAt) || null);
+      kv.add(_t("Next update"), nextUpdateNode(o.nextUpdate));
+      if (o.responseMs) kv.add(_t("Response time"), el("span", { class: o.responseMs > 2000 ? "v-warn" : "", text: fmtNum(o.responseMs) + " ms" }));
+      kv.add("URL", o.url, "mono wrap-any");
+      out.push(el("h5", { class: "mini-h", text: "OCSP" }), kv);
+      if (o.error) out.push(el("p", { class: "error", text: _t("OCSP error: {err}", { err: o.error }) }));
+    }
+    if (r.crl) {
+      const c = r.crl, kv = kvList();
+      kv.add(_t("Status"), c.error && !c.entries && !c.size ? null : c.revoked
+        ? [el("span", { class: "vstat vs-bad", text: _t("revoked") }), c.revokedAt ? el("span", { class: "v-bad", text: " " + _t("revoked {date}", { date: fmtDate(c.revokedAt) }) + (c.reason ? " (" + c.reason + ")" : "") }) : null]
+        : el("span", { class: "vstat vs-ok", text: _t("not listed") }));
+      if (c.entries || c.size) kv.add(_t("Entries"), fmtNum(c.entries || 0));
+      if (c.size) kv.add(_t("Size"), fmtSize(c.size) + (c.fetchMs ? " · " + fmtNum(c.fetchMs) + " ms" : ""));
+      kv.add(_t("Signature"), sigNode(c.signatureValid, c.signatureError));
+      kv.add(_t("Next update"), nextUpdateNode(c.nextUpdate));
+      kv.add("URL", c.url, "mono wrap-any");
+      out.push(el("h5", { class: "mini-h", text: "CRL" }), kv);
+      if (c.error) out.push(el("p", { class: "error", text: _t("CRL error: {err}", { err: c.error }) }));
+    }
+    return sub(_t("Revocation"), null, out);
+  }
+  function ctBox(t, key) {
+    const c = t.ct;
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(textCell(_t("Embedded SCTs"), fmtNum(c.embedded || 0)));
+    g.appendChild(textCell(_t("SCTs in TLS handshake"), fmtNum(c.tlsExtension || 0)));
+    g.appendChild(textCell(_t("Distinct logs"), fmtNum((c.logs || []).length)));
+    if (c.required) g.appendChild(textCell(_t("Required"), _t("{n} for {d} days", { n: c.required, d: c.lifetimeDays || "?" }), "", _t("SCTs required by the Chrome / Apple CT policy for this certificate lifetime")));
+    const st = ctState(t);
+    const pill = st === "met" ? el("span", { class: "vstat vs-ok", text: _t("CT policy met") })
+      : st === "few" ? el("span", { class: "vstat vs-orange", text: _t("too few SCTs") })
+        : el("span", { class: "vstat vs-na", text: _t("private CA: CT not required") });
+    const out = [el("p", { class: "pill-row" }, pill), g];
+    const se = c.search;
+    if (se) {
+      out.push(el("h5", { class: "mini-h", text: _t("crt.sh: {domain}, last {n} days", { domain: se.domain || "", n: se.days || 0 }) + (se.total ? " · " + _n("{n} certificate", "{n} certificates", se.total) : "") }));
+      if (isArr(se.issuers)) out.push(dataTable({
+        key: key + ":crtsh", rows: se.issuers, cls: "crtsh-tbl",
+        cols: [{ h: _t("Issuer"), get: (x) => x.issuer }, { h: _t("Certificates"), type: "num", first: "desc", get: (x) => x.count }],
+        row: (x) => el("tr", null, td(x.issuer || "", "wrap-cell"), td(fmtNum(x.count || 0), "num nowrap")),
+      }));
+      if (se.error) out.push(el("p", { class: "note dim-err", text: _t("crt.sh search failed: {err}", { err: se.error }) }));
+    }
+    return sub(_t("Certificate Transparency"), null, out);
+  }
+  function pkiNodes(t, key) {
+    const out = [];
+    if (t.revocation) out.push(revocationBox(t.revocation));
+    if (t.ct) out.push(ctBox(t, key));
+    return out;
+  }
+
   // ------------------------------------------------------------ CAA / DANE
   const errOnly = (o) => !!o && !!o.error && !o.found && !isArr(o.records);
   const daneMismatch = (d) => !!d && isArr(d.records) && !d.matched;
@@ -1433,12 +1521,14 @@
         ],
         row: (r) => {
           const data = String(r.data || "");
+          // data-label feeds the stacked (card) layout on narrow screens
+          const tdl = (label, content, cls, title) => el("td", { class: cls || null, title: title || null, attrs: { "data-label": label } }, content);
           return el("tr", { class: r.matches ? null : "row-bad" },
-            td(r.usage + (TLSA_USAGE[r.usage] ? " " + TLSA_USAGE[r.usage] : ""), "nowrap"),
-            td(r.selector + (TLSA_SEL[r.selector] ? " " + _t(TLSA_SEL[r.selector]) : ""), "nowrap"),
-            td(r.matchingType + (TLSA_MATCH[r.matchingType] ? " " + _t(TLSA_MATCH[r.matchingType]) : ""), "nowrap"),
-            td(data.length > 24 ? data.slice(0, 24) + "…" : data, "mono", data),
-            td(el("span", { class: "vstat " + (r.matches ? "vs-ok" : "vs-bad"), text: r.matches ? _t("matches") : _t("no match") }), "nowrap"));
+            tdl(_t("Usage"), r.usage + (TLSA_USAGE[r.usage] ? " " + TLSA_USAGE[r.usage] : ""), "nowrap"),
+            tdl(_t("Selector"), r.selector + (TLSA_SEL[r.selector] ? " " + _t(TLSA_SEL[r.selector]) : ""), "nowrap"),
+            tdl(_t("Matching type"), r.matchingType + (TLSA_MATCH[r.matchingType] ? " " + _t(TLSA_MATCH[r.matchingType]) : ""), "nowrap"),
+            tdl(_t("Data"), data.length > 24 ? data.slice(0, 24) + "…" : data, "mono", data),
+            tdl(_t("Matches"), el("span", { class: "vstat " + (r.matches ? "vs-ok" : "vs-bad"), text: r.matches ? _t("matches") : _t("no match") }), "nowrap"));
         },
       }));
     }
@@ -1716,6 +1806,9 @@
         ? el("span", { class: "vstat vs-ok", text: "PSK", title: _t("yes — post-quantum mitigation") })
         : el("span", { class: "vstat vs-warn", text: _t("no PSK"), title: _t("A preshared key is WireGuard's only protection against a future quantum computer") }));
     }
+    if (isRevoked(s.tls)) meta.push(el("span", { class: "vstat vs-bad", text: _t("REVOKED"), title: _t("The certificate has been revoked by its CA") }));
+    if (s.tls && s.tls.revocation && s.tls.revocation.ocsp && s.tls.revocation.ocsp.error) meta.push(el("span", { class: "vstat vs-orange", text: _t("OCSP down"), title: s.tls.revocation.ocsp.error }));
+    if (ctState(s.tls) === "few") meta.push(el("span", { class: "vstat vs-orange", text: _t("too few SCTs") }));
     if (s.caa && s.caa.authorized === false) meta.push(el("span", { class: "vstat vs-bad", text: "CAA ✗", title: _t("The CAA records do not allow the CA that issued the certificate") }));
     if (s.dane && isArr(s.dane.records)) meta.push(s.dane.matched
       ? el("span", { class: "vstat vs-ok", text: "DANE", title: _t("A TLSA record matches the served chain") })
@@ -1817,6 +1910,7 @@
       }
       if (s.tls) appendKids(body, tlsSection(s.tls, key));
       if (s.ssh) appendKids(body, sshSection(s.ssh, key));
+      if (s.tls) appendKids(body, pkiNodes(s.tls, key));
       appendKids(body, caaDaneNodes(s, key));
       d.appendChild(body);
     };
@@ -1969,6 +2063,17 @@
         const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
         const n = svcs.filter(pr).length;
         add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.tls && s.tls.revocation)) {
+        const rv = (s) => isRevoked(s.tls), rf = (s) => revFailing(s.tls);
+        const n1 = svcs.filter(rv).length, n2 = svcs.filter(rf).length;
+        add({ id: "revoked", n: n1, label: N_("Revoked certificates"), tip: N_("Services serving a certificate that OCSP or the CRL reports as revoked"), cls: n1 ? "stat-bad" : "stat-good", svc: rv });
+        add({ id: "rev-failing", n: n2, label: N_("Revocation endpoints failing"), tip: N_("OCSP responders or CRL distribution points that could not be queried"), cls: n2 ? "stat-warn" : "stat-good", svc: rf });
+      }
+      if (svcs.some((s) => s.tls && s.tls.ct)) {
+        const pr = (s) => ctState(s.tls) === "few";
+        const n = svcs.filter(pr).length;
+        add({ id: "ct-few", n, label: N_("Too few SCTs"), tip: N_("Publicly trusted certificates without enough Signed Certificate Timestamps for the browser CT policies"), cls: n ? "stat-warn" : "stat-good", svc: pr });
       }
       if (svcs.some((s) => s.caa)) {
         const na = (s) => !!s.caa && s.caa.authorized === false, nc = (s) => !!s.caa && s.caa.found === false && !s.caa.error;
@@ -2501,7 +2606,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.mssqlradsec", "ref.mongoredis", "ref.caadane", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.mssqlradsec", "ref.mongoredis", "ref.caadane", "ref.revct", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -2540,8 +2645,8 @@
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
     "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
-    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "check-mssql", "check-radsec", "check-mongodb", "check-redis", "check-caa", "check-dane", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "caa", "dane"];
+    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "check-mssql", "check-radsec", "check-mongodb", "check-redis", "check-caa", "check-dane", "check-ocsp", "check-crl", "check-ct", "crtsh-days", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "caa", "dane", "ocsp", "crl", "ct"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {
@@ -2626,6 +2731,8 @@
     if (!$("aia").checked) body.noAia = true;
     const comms = $("snmp-communities").value.split(",").map((x) => x.trim()).filter(Boolean);
     if (comms.length) body.snmpCommunities = comms;
+    const crtsh = parseInt($("crtsh-days").value, 10);
+    if (crtsh > 0) body.crtshDays = Math.min(3650, crtsh);
     if ($("quic-443").checked) body.quic = true;
     // the WireGuard client config holds a private key: sent for this scan
     // only and deliberately not kept in localStorage (not in FIELDS)

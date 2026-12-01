@@ -992,3 +992,115 @@ func caaDANEFindings(s *model.ServiceResult) []model.Finding {
 	}
 	return f
 }
+
+// pkiFindings rates live revocation status and Certificate Transparency.
+func pkiFindings(t *model.TLSResult, now time.Time) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, cat, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
+	}
+	if t == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if rv := t.Revocation; rv != nil {
+		if !rv.IssuerKnown {
+			add(model.SevInfo, "revocation", "Revocation not checked: issuer certificate unavailable", "The server did not send the issuer and it could not be fetched (AIA).")
+		}
+		if o := rv.OCSP; o != nil {
+			switch {
+			case o.Error != "":
+				add(model.SevMedium, "revocation", "OCSP responder failed", o.URL+": "+o.Error+". Most clients then soft-fail; Must-Staple and some enterprise clients hard-fail.")
+			case o.Status == "revoked":
+				detail := "The CA's OCSP responder reports the served certificate as revoked"
+				if o.RevokedAt != nil {
+					detail += " since " + o.RevokedAt.Format("2006-01-02")
+				}
+				if o.Reason != "" {
+					detail += " (" + o.Reason + ")"
+				}
+				add(model.SevCritical, "revocation", "Certificate revoked (OCSP)", detail+". Replace it immediately.")
+			case o.Status == "unknown":
+				add(model.SevHigh, "revocation", "OCSP responder does not know the certificate", "The responder answered 'unknown' for this serial.")
+			default:
+				add(model.SevOK, "revocation", "OCSP status good", fmt.Sprintf("%s answered in %d ms.", o.URL, o.ResponseMs))
+			}
+			if o.Error == "" {
+				if !o.SignatureValid {
+					add(model.SevHigh, "revocation", "OCSP response signature invalid", o.SignatureError)
+				}
+				switch {
+				case o.NextUpdate != nil && now.After(*o.NextUpdate):
+					add(model.SevHigh, "revocation", "OCSP response expired", "nextUpdate "+o.NextUpdate.Format(time.RFC3339)+" has passed; clients reject it.")
+				case o.NextUpdate == nil:
+					add(model.SevLow, "revocation", "OCSP response without nextUpdate", "Clients cannot tell how long to cache it.")
+				}
+				if !o.ThisUpdate.IsZero() && now.Sub(o.ThisUpdate) > 4*24*time.Hour {
+					add(model.SevLow, "revocation", "Stale OCSP response", "thisUpdate "+o.ThisUpdate.Format("2006-01-02")+": the Baseline Requirements ask for fresh responses at least every 4 days.")
+				}
+				if o.ResponseMs > 2000 {
+					add(model.SevLow, "revocation", "Slow OCSP responder", fmt.Sprintf("%d ms; browsers time out OCSP checks after about a second.", o.ResponseMs))
+				}
+			}
+		}
+		if c := rv.CRL; c != nil {
+			switch {
+			case c.Error != "":
+				add(model.SevMedium, "revocation", "CRL unavailable", c.URL+": "+c.Error)
+			case c.Revoked:
+				detail := "The certificate's serial is on the CA's CRL"
+				if c.Reason != "" {
+					detail += " (" + c.Reason + ")"
+				}
+				add(model.SevCritical, "revocation", "Certificate revoked (CRL)", detail+". Replace it immediately.")
+			default:
+				add(model.SevOK, "revocation", "Not on the CRL", fmt.Sprintf("%s: %d entries, %d KB.", c.URL, c.Entries, c.Size/1024))
+			}
+			if c.Error == "" {
+				if !c.SignatureValid {
+					add(model.SevHigh, "revocation", "CRL signature invalid", c.SignatureError)
+				}
+				if c.NextUpdate != nil && now.After(*c.NextUpdate) {
+					add(model.SevHigh, "revocation", "CRL expired", "nextUpdate "+c.NextUpdate.Format(time.RFC3339)+" has passed; clients that use the CRL treat revocation status as unknown.")
+				}
+				if c.Size > 10<<20 {
+					add(model.SevInfo, "revocation", "Large CRL", fmt.Sprintf("%d MB: slow for clients that download it.", c.Size>>20))
+				}
+			}
+		}
+		if rv.MustStaple && !rv.Stapled {
+			add(model.SevHigh, "revocation", "OCSP Must-Staple certificate served without a stapled response", "The certificate demands OCSP stapling (RFC 7633); Firefox refuses the connection when no OCSP response is stapled. Enable stapling.")
+		}
+	}
+	if c := t.CT; c != nil {
+		publicly := t.ChainTrusted != nil && *t.ChainTrusted
+		got := len(c.Logs)
+		switch {
+		case !publicly:
+		case c.Embedded >= c.Required || c.TLSExtension >= 2:
+			add(model.SevOK, "ct", "Certificate Transparency policy met", fmt.Sprintf("%d embedded and %d TLS-delivered SCTs from %d logs (%d required for a %d-day certificate).", c.Embedded, c.TLSExtension, got, c.Required, c.LifetimeDays))
+		default:
+			add(model.SevMedium, "ct", "Too few SCTs for the browsers' CT policy", fmt.Sprintf("%d embedded and %d TLS-delivered SCTs; Chrome and Safari require %d embedded SCTs for a %d-day certificate (or 2 delivered via TLS/OCSP). The certificate may be rejected.", c.Embedded, c.TLSExtension, c.Required, c.LifetimeDays))
+		}
+		if s := c.Search; s != nil {
+			if s.Error != "" {
+				add(model.SevInfo, "ct", "CT log search failed", s.Error)
+			} else if s.Total > 0 {
+				var parts []string
+				for _, i := range s.Issuers {
+					parts = append(parts, fmt.Sprintf("%s (%d)", i.Issuer, i.Count))
+				}
+				sev := model.SevInfo
+				title := fmt.Sprintf("%d certificates for %s logged in the last %d days", s.Total, s.Domain, s.Days)
+				if len(s.Issuers) > 1 {
+					title = fmt.Sprintf("Certificates from %d different CAs logged for %s in the last %d days", len(s.Issuers), s.Domain, s.Days)
+					sev = model.SevLow
+				}
+				add(sev, "ct", title, strings.Join(parts, "; ")+". Review that every issuance was expected.")
+			}
+		}
+	}
+	return f
+}

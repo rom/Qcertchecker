@@ -571,6 +571,7 @@ func textTLS(t *tw, r *model.TLSResult) {
 		t.f(t.l("  %s"), t.c(cDim, "("+r.ChainError+")"))
 	}
 	t.f("%s", t.l("\n"))
+	textPKI(t, r)
 	for _, m := range r.MissingIntermediates {
 		t.f(t.l("  %s\n"), t.c(cYellow, t.l("Missing intermediate (fetched via AIA):")))
 		textCert(t, m, "      ")
@@ -1054,5 +1055,48 @@ func textDANE(t *tw, d *model.DANEResult) {
 			col = cGreen
 		}
 		t.f("      %d %d %d %-48s %s\n", r.Usage, r.Selector, r.MatchingType, data, t.c(col, t.on(r.Matches)))
+	}
+}
+
+func textPKI(t *tw, r *model.TLSResult) {
+	if rv := r.Revocation; rv != nil {
+		if o := rv.OCSP; o != nil {
+			if o.Error != "" {
+				t.f(t.l("  OCSP: %s %s\n"), o.URL, t.c(cRed, o.Error))
+			} else {
+				col := cGreen
+				if o.Status != "good" {
+					col = cRed
+				}
+				next := "—"
+				if o.NextUpdate != nil {
+					next = o.NextUpdate.Format("2006-01-02 15:04")
+				}
+				t.f(t.l("  OCSP: %s  status %s  signed by %s (valid %s)  next update %s  %d ms\n"), o.URL, t.c(col, t.l(o.Status)), dash(t.l(o.Signer)), t.on(o.SignatureValid), next, o.ResponseMs)
+			}
+		}
+		if c := rv.CRL; c != nil {
+			if c.Error != "" {
+				t.f(t.l("  CRL: %s %s\n"), c.URL, t.c(cRed, c.Error))
+			} else {
+				next := "—"
+				if c.NextUpdate != nil {
+					next = c.NextUpdate.Format("2006-01-02 15:04")
+				}
+				t.f(t.l("  CRL: %s  %d entries, %d KB  revoked: %s  signature valid: %s  next update %s\n"), c.URL, c.Entries, c.Size/1024, t.on(c.Revoked), t.on(c.SignatureValid), next)
+			}
+		}
+		if rv.MustStaple {
+			t.f(t.l("  OCSP Must-Staple: yes  stapled: %s\n"), t.on(rv.Stapled))
+		}
+	}
+	if c := r.CT; c != nil {
+		t.f(t.l("  CT: %d embedded + %d TLS SCTs from %d logs (%d required, %d-day certificate)\n"), c.Embedded, c.TLSExtension, len(c.Logs), c.Required, c.LifetimeDays)
+		if s := c.Search; s != nil && s.Error == "" {
+			t.f(t.l("  CT logs (crt.sh, %d days, %s): %d certificates\n"), s.Days, s.Domain, s.Total)
+			for _, i := range s.Issuers {
+				t.f("      %4d  %s\n", i.Count, i.Issuer)
+			}
+		}
 	}
 }

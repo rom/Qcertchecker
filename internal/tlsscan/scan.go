@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/rom/qcertchecker/internal/certinfo"
 	"github.com/rom/qcertchecker/internal/chaincheck"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/pkicheck"
 	"github.com/rom/qcertchecker/internal/tlsreg"
 )
 
@@ -43,6 +45,10 @@ type Options struct {
 	// When false, the probe still runs if the server negotiates an HTTP
 	// ALPN protocol.
 	ProbeHTTP bool
+	// OCSP / CRL query the leaf's revocation status live; CT summarises its
+	// SCTs; CrtshDays > 0 also searches crt.sh for recent issuance.
+	OCSP, CRL, CT bool
+	CrtshDays     int
 	// ALPN is offered in every ClientHello, for services that refuse
 	// clients without their protocol (e.g. "ntske/1" for NTS-KE).
 	ALPN []string
@@ -70,6 +76,8 @@ type Scanner struct {
 	addr  string
 	opts  Options
 	conns atomic.Int32
+	// tlsSCTs are SCTs received in the TLS extension (crypto/tls handshake).
+	tlsSCTs [][]byte
 }
 
 // New creates a scanner for host:port. ip, when non-empty, is dialled instead
@@ -751,6 +759,13 @@ func (s *Scanner) analyzeChains(ctx context.Context, res *model.TLSResult, rawCh
 					m := parsed[0].VerifyHostname(hostname) == nil
 					res.HostnameMatch = &m
 				}
+				var issuer *x509.Certificate
+				if len(parsed) > 1 {
+					issuer = parsed[1]
+				} else if len(an.Fetched) > 0 {
+					issuer = an.Fetched[0]
+				}
+				s.pkiChecks(ctx, res, parsed[0], issuer)
 			}
 			for i, f := range an.Fetched {
 				mi := certinfo.AnalyzeCertificate(f, certinfo.Options{Now: s.now(), IncludePEM: true,
@@ -776,6 +791,7 @@ func (s *Scanner) goTLSChain(ctx context.Context) ([][]byte, []byte, error) {
 	for _, cert := range st.PeerCertificates {
 		out = append(out, cert.Raw)
 	}
+	s.tlsSCTs = st.SignedCertificateTimestamps
 	return out, st.OCSPResponse, nil
 }
 
@@ -815,4 +831,53 @@ func (s *Scanner) goTLSHandshake(ctx context.Context, alpn []string) (tls.Connec
 func SortSuites(cs []model.CipherSuite) {
 	rank := map[string]int{"TLS 1.3": 0, "TLS 1.2": 1, "TLS 1.1": 2, "TLS 1.0": 3, "SSLv3": 4, "SSLv2": 5}
 	sort.SliceStable(cs, func(i, j int) bool { return rank[cs[i].Protocol] < rank[cs[j].Protocol] })
+}
+
+// pkiChecks runs the live OCSP / CRL checks and the CT summary for the leaf.
+func (s *Scanner) pkiChecks(ctx context.Context, res *model.TLSResult, leaf, issuer *x509.Certificate) {
+	if leaf.IsCA && leaf.CheckSignatureFrom(leaf) == nil {
+		return // self-signed: nothing to revoke or log
+	}
+	client := &http.Client{Timeout: s.opts.Timeout}
+	if s.opts.OCSP || s.opts.CRL {
+		rv := &model.RevocationResult{MustStaple: pkicheck.HasMustStaple(leaf), Stapled: res.OCSPStapled, IssuerKnown: issuer != nil}
+		if issuer != nil && s.opts.OCSP && len(leaf.OCSPServer) > 0 {
+			s.logf("OCSP query %s", leaf.OCSPServer[0])
+			rv.OCSP = pkicheck.QueryOCSP(ctx, client, leaf, issuer, s.now())
+		}
+		if issuer != nil && s.opts.CRL && len(leaf.CRLDistributionPoints) > 0 {
+			s.logf("CRL download %s", leaf.CRLDistributionPoints[0])
+			rv.CRL = pkicheck.CheckCRL(ctx, client, leaf, issuer, s.now())
+		}
+		res.Revocation = rv
+	}
+	if s.opts.CT {
+		res.CT = pkicheck.CT(leaf, s.tlsSCTs)
+		if s.opts.CrtshDays > 0 {
+			if d := registeredDomain(leaf, s.opts.SNI); d != "" {
+				s.logf("crt.sh search for %s", d)
+				res.CT.Search = pkicheck.SearchCrtsh(ctx, &http.Client{Timeout: 30 * time.Second}, d, s.opts.CrtshDays, s.now())
+			}
+		}
+	}
+}
+
+// registeredDomain guesses the domain to search in CT: the SNI (or first
+// DNS name) without its first label when it has three or more labels.
+func registeredDomain(leaf *x509.Certificate, sni string) string {
+	name := sni
+	if name == "" && len(leaf.DNSNames) > 0 {
+		name = leaf.DNSNames[0]
+	}
+	name = strings.TrimPrefix(strings.ToLower(name), "*.")
+	if net.ParseIP(name) != nil || !strings.Contains(name, ".") {
+		return ""
+	}
+	if parts := strings.Split(name, "."); len(parts) > 2 {
+		name = strings.Join(parts[len(parts)-2:], ".")
+		if len(parts[len(parts)-2]) <= 3 && len(parts) > 3 { // e.g. example.co.uk
+			name = strings.Join(parts[len(parts)-3:], ".")
+		}
+	}
+	return name
 }

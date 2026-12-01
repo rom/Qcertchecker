@@ -219,6 +219,8 @@ type scanRequest struct {
 	// it is used for this scan only and never stored or returned).
 	WGConfig string `json:"wgConfig"`
 	QUIC     bool   `json:"quic"`
+	// CrtshDays > 0 searches crt.sh for recent issuance (sends domain names to crt.sh).
+	CrtshDays int `json:"crtshDays"`
 }
 
 // MaxConcurrency caps the parallel workers a GUI user may request.
@@ -280,6 +282,13 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		cfg.WireGuard = wc
 	}
 	cfg.QUIC = cfg.QUIC || req.QUIC
+	if req.CrtshDays > 0 {
+		if req.CrtshDays > 3650 {
+			errJSON(w, http.StatusBadRequest, "crtshDays must be at most 3650")
+			return
+		}
+		cfg.CrtshDays = req.CrtshDays
+	}
 	if len(req.SNMPCommunities) > 0 {
 		if len(req.SNMPCommunities) > 20 {
 			errJSON(w, http.StatusBadRequest, "at most 20 SNMP communities")

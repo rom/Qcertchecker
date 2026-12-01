@@ -209,7 +209,10 @@ Switch these off with `--disable mssql,radsec`.
   - Checks that a client certificate is required (and lists the accepted
     CAs) and whether RADIUS/1.1 (RFC 9765) is supported.
 
-### Mail server with DANE and CAA (via a validating resolver)
+### Revocation, CT policy and the last 90 days of issuance in CT logs
+qcertchecker --crtsh 90 www.example.com
+
+# Mail server with DANE and CAA (via a validating resolver)
 qcertchecker --resolver 9.9.9.9 mx:example.com
 
 # MongoDB and Redis
@@ -240,6 +243,20 @@ against DNS. Switch these checks off with `--disable caa,dane`.
   missing DANE on mail ports.
 - Use `--resolver` with a validating resolver so the DNSSEC status is
   meaningful.
+
+### Revocation and Certificate Transparency
+Switch these off with `--disable ocsp,crl,ct`.
+- **OCSP:** a live query to the leaf's responder. It reports good, revoked
+  or unknown, verifies the response signature (issuer or delegated
+  responder), and checks freshness and response time. It also flags OCSP
+  Must-Staple certificates served without a stapled response.
+- **CRL:** downloads the CRL, verifies its signature and expiry, and
+  checks whether the serial is listed.
+- **CT:** SCTs embedded in the certificate or delivered in TLS, compared
+  with the Chrome/Apple policy (2 or 3 SCTs depending on lifetime).
+  - `--crtsh 90` also lists the certificates logged for the domain in the
+    last 90 days, by issuer, to spot unexpected issuance. This is opt-in,
+    because it sends the domain to crt.sh.
 
 ### Intermediate certificates
 Served chains and uploaded bundles are both analysed:
@@ -416,6 +433,9 @@ qcertchecker --wg-config test-peer.conf wireguard://vpn.example.com
 qcertchecker vnc://desk01.example
 qcertchecker -p 389,636,3268 dc1.corp.example
 
+# Revocation, CT policy and the last 90 days of issuance in CT logs
+qcertchecker --crtsh 90 www.example.com
+
 # Mail server with DANE and CAA (via a validating resolver)
 qcertchecker --resolver 9.9.9.9 mx:example.com
 
@@ -506,6 +526,7 @@ internal/mssqlscan    SQL Server PRELOGIN, TLS wrapped in TDS packets, TDS 8.0 p
 internal/radsecscan   RadSec client-certificate requirement and RADIUS/1.1 (ALPN)
 internal/mongoscan    MongoDB wire protocol (OP_QUERY/OP_MSG, minimal BSON): TLS, hello, auth
 internal/redisscan    Redis/Valkey RESP: TLS, client certificates, PING/INFO
+internal/pkicheck     OCSP client (RFC 6960), CRL check, SCT/CT policy, crt.sh search
 internal/xcrypto      BLAKE2s, HMAC-BLAKE2s, ChaCha20-Poly1305 (not in the Go standard library)
 internal/chaincheck   chain analysis: missing intermediates (AIA), intermediate problems
 internal/i18n         translation catalogs (English, Swedish)

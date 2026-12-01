@@ -49,10 +49,11 @@ stdin; `#` starts a comment).
 | Flag | Default | Description |
 |---|---|---|
 | `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500, IPMI UDP 623, OpenVPN 1194, VNC 5900 and WireGuard UDP 51820) |
-| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `nts`, `ipmi`, `vnc`, `ldap`, `mssql`, `radsec`, `mongodb`, `redis`, `caa`, `dane`, `mail`. A skipped endpoint is listed with "… checks disabled" |
+| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `nts`, `ipmi`, `vnc`, `ldap`, `mssql`, `radsec`, `mongodb`, `redis`, `caa`, `dane`, `ocsp`, `crl`, `ct`, `mail`. A skipped endpoint is listed with "… checks disabled" |
 | `--krb-realm` / `--krb-user` | derived / `Administrator`, then `krbtgt` | Kerberos realm and principal used for the AS-REQ probes |
 | `--snmp-communities` | `public` | comma-separated SNMPv1/v2c community strings to try (read-only GetRequest for sysDescr) |
 | `--wg-config` | | WireGuard client configuration (wg-quick format) for an authenticated handshake check |
+| `--crtsh N` | `0` (off) | search crt.sh (CT logs) for certificates issued for each target's domain in the last N days. Opt-in because it sends the domain names to crt.sh |
 | `--quic` | | also check QUIC / HTTP/3 on UDP 443 for every TLS target on port 443 |
 | `--no-aia` | | do not download missing intermediates from AIA caIssuers URLs (scans and file bundles) |
 | `--resolver` | system resolver | resolver for `dnssec:` targets and the CAA / TLSA lookups (`host` or `host:port`). Use a DNSSEC-validating resolver so the DNSSEC status of CAA/TLSA answers (AD bit) is meaningful |
@@ -498,6 +499,57 @@ served chain:
 | A record matches | ok |
 | Stale non-matching records (normal during a rollover); full-data records | info |
 
+## Revocation and Certificate Transparency ratings
+
+For the leaf of the first served chain (publicly or privately issued; not
+self-signed). The issuer is taken from the served chain or fetched via AIA.
+
+**OCSP (RFC 6960)**
+
+The scanner POSTs an OCSP request to the leaf's responder. It verifies the
+response signature, made either by the issuer or by a delegated responder
+certificate with the OCSPSigning EKU issued by the issuer. It also checks
+freshness.
+
+| Finding | Severity |
+|---|---|
+| Revoked | critical |
+| `unknown` status; invalid signature; expired (`nextUpdate` passed) | high |
+| Must-Staple certificate (RFC 7633) without a stapled response (Firefox refuses) | high |
+| Responder unreachable or error | medium |
+| No `nextUpdate`; `thisUpdate` older than 4 days; response slower than 2 s | low |
+| Good | ok |
+
+**CRL (RFC 5280)**
+
+The scanner downloads the first HTTP distribution point (up to 32 MB),
+verifies the signature with the issuer, and looks up the leaf's serial.
+
+| Finding | Severity |
+|---|---|
+| Serial on the CRL | critical |
+| Invalid signature; expired CRL | high |
+| Download failed | medium |
+| Larger than 10 MB | info |
+| Not on the CRL | ok |
+
+**Certificate Transparency**
+
+The scanner counts SCTs embedded in the certificate and delivered in the TLS
+extension, and the distinct logs they come from. Chrome and Apple require 2
+embedded SCTs for certificates valid up to 180 days, 3 beyond (or 2 via
+TLS/OCSP). This is only checked for publicly trusted chains.
+
+| Finding | Severity |
+|---|---|
+| Too few SCTs for the policy | medium |
+| Certificates from several CAs logged recently (`--crtsh`) | low |
+| Total logged recently (`--crtsh`); search failed | info |
+| Policy met | ok |
+
+`--disable ocsp,crl,ct` turns the respective checks off. OCSP and CRL
+contact the CA's servers, as browsers do.
+
 **Certificate chain**
 
 | Finding | Severity |
@@ -588,11 +640,8 @@ anyone who can reach it can make the host scan arbitrary targets.
 
 ## Other services worth checking (roadmap)
 
-Not implemented yet. These are the crypto-bearing services where scanning
-pays off most:
-
-- **PKI endpoints**: OCSP responder health, CRL freshness and expiry,
-  Certificate Transparency monitoring for unexpected issuance (crt.sh).
+Every item from the earlier roadmap is implemented. Suggestions are
+welcome.
 
 ## Limitations
 

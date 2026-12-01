@@ -160,8 +160,14 @@
               <label class="check" for="check-redis"><input id="check-redis" type="checkbox" value="redis" checked><span>Redis / Valkey</span></label>
               <label class="check" for="check-caa"><input id="check-caa" type="checkbox" value="caa" checked><span>CAA</span></label>
               <label class="check" for="check-dane"><input id="check-dane" type="checkbox" value="dane" checked><span>DANE / TLSA</span></label>
+              <label class="check" for="check-ocsp"><input id="check-ocsp" type="checkbox" value="ocsp" checked><span>OCSP</span></label>
+              <label class="check" for="check-crl"><input id="check-crl" type="checkbox" value="crl" checked><span>CRL</span></label>
+              <label class="check" for="check-ct"><input id="check-ct" type="checkbox" value="ct" checked><span>Certificate Transparency</span></label>
             </div>
             <p class="hint">Disabled services are skipped (their ports report “disabled”).</p>
+            <label for="crtsh-days">Search CT logs (crt.sh) for the last N days</label>
+            <input id="crtsh-days" type="number" min="0" max="3650" placeholder="0" title="0 or blank = no crt.sh search">
+            <p class="hint">Optional. Lists recently issued certificates per issuer for each scanned domain; this sends the domain names to crt.sh.</p>
             <p class="hint">CAA and TLSA records are looked up through the system resolver; use a DNSSEC-validating resolver so the DNSSEC status is meaningful.</p>
             <label class="check" for="quic-443">
               <input id="quic-443" type="checkbox" title="Probe UDP 443 next to every TLS target on TCP 443">

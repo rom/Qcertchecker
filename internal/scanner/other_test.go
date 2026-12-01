@@ -6,11 +6,15 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
 	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -421,5 +425,71 @@ func TestCAADANEFindings(t *testing.T) {
 		CAA: &model.CAAResult{Name: "example.com", Found: true, FoundAt: "example.com", Records: []model.CAARecord{{Tag: "issue", Value: "letsencrypt.org"}, {Tag: "issuewild", Value: ";"}}}}
 	if !strings.Contains(findingTitles(caaDANEFindings(&w)), "does not authorize") {
 		t.Error("issuewild ; not applied to a wildcard certificate")
+	}
+}
+
+// TestRevocationEndToEnd scans a real TLS server whose leaf points to a
+// CRL that revokes it.
+func TestRevocationEndToEnd(t *testing.T) {
+	now := time.Now()
+	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caTpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test CA"}, NotBefore: now.Add(-time.Hour),
+		NotAfter: now.Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign}
+	caDER, _ := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &caKey.PublicKey, caKey)
+	ca, _ := x509.ParseCertificate(caDER)
+	var crl []byte
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(crl) }))
+	defer web.Close()
+	crl, _ = x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: now.Add(-time.Hour), NextUpdate: now.Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{{SerialNumber: big.NewInt(99), RevocationTime: now.Add(-time.Hour), ReasonCode: 1}}}, ca, caKey)
+	lk, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafDER, _ := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(99), Subject: pkix.Name{CommonName: "localhost"},
+		DNSNames: []string{"localhost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), CRLDistributionPoints: []string{web.URL + "/ca.crl"}}, ca, &lk.PublicKey, caKey)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER, caDER}, PrivateKey: lk}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { c.(*tls.Conn).Handshake(); c.Close() }()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	r := ScanOne(context.Background(), Config{Timeout: 3 * time.Second, Quick: true, Safe: true}, Job{Input: "127.0.0.1", Host: "127.0.0.1", Port: port, Proto: "tls"}, nil)
+	if r.TLS == nil || r.TLS.Revocation == nil || r.TLS.Revocation.CRL == nil {
+		t.Fatalf("no revocation result: %+v / %v", r.TLS, r.Error)
+	}
+	// The private test CA makes the grade T; the revocation still caps the
+	// grade-if-trusted at F.
+	if !r.TLS.Revocation.CRL.Revoked || !r.TLS.Revocation.CRL.SignatureValid || r.Grade != "T" || r.GradeIfTrusted != "F" {
+		t.Fatalf("crl %+v grade %s/%s", r.TLS.Revocation.CRL, r.Grade, r.GradeIfTrusted)
+	}
+	if !strings.Contains(findingTitles(r.Findings), "Certificate revoked (CRL)") {
+		t.Error(findingTitles(r.Findings))
+	}
+	// --disable crl turns it off.
+	r = ScanOne(context.Background(), Config{Timeout: 3 * time.Second, Quick: true, Safe: true, Disable: []string{"crl"}}, Job{Input: "127.0.0.1", Host: "127.0.0.1", Port: port, Proto: "tls"}, nil)
+	if r.TLS != nil && r.TLS.Revocation != nil && r.TLS.Revocation.CRL != nil {
+		t.Error("CRL checked although disabled")
+	}
+	_ = ca
+}
+
+func TestPKIFindings(t *testing.T) {
+	tr := true
+	past := time.Now().Add(-time.Hour)
+	f := pkiFindings(&model.TLSResult{ChainTrusted: &tr,
+		Revocation: &model.RevocationResult{IssuerKnown: true, MustStaple: true, OCSP: &model.OCSPCheck{URL: "http://ocsp", Status: "good", NextUpdate: &past, ResponseMs: 3000}},
+		CT:         &model.CTResult{Embedded: 1, Required: 2, LifetimeDays: 90, Search: &model.CTSearch{Domain: "example.com", Days: 90, Total: 5, Issuers: []model.CTIssuer{{Issuer: "LE", Count: 4}, {Issuer: "Other", Count: 1}}}}}, time.Time{})
+	titles := findingTitles(f)
+	for _, w := range []string{"OCSP status good", "OCSP response expired", "Slow OCSP responder", "Must-Staple", "Too few SCTs", "different CAs", "invalid"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
 	}
 }

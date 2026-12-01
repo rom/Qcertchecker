@@ -27,7 +27,9 @@ func sample() *model.ScanResult {
 					CipherSuites: []model.CipherSuite{{Protocol: "TLS 1.3", Name: "TLS_AES_128_GCM_SHA256", Strength: "strong", PFS: true}},
 					Groups:       []model.Group{{Name: "X25519MLKEM768", Quantum: model.QuantumHybrid, Strength: "strong"}},
 					ServerOrder:  map[string]bool{"TLS 1.0": true}, ChainTrusted: &tr, ChainError: "unknown authority",
-					Chains: [][]model.CertInfo{{cert}}}},
+					Chains:     [][]model.CertInfo{{cert}},
+					Revocation: &model.RevocationResult{OCSP: &model.OCSPCheck{URL: "http://ocsp.example", Status: "good", SignatureValid: true, Signer: "issuer"}, CRL: &model.CRLCheck{URL: "http://crl.example/x.crl", Entries: 3}},
+					CT:         &model.CTResult{Embedded: 2, Required: 2, LifetimeDays: 90, Logs: []string{"a", "b"}}}},
 			{Host: "ssh.example.com", Port: 22, Protocol: "ssh", Grade: "A",
 				SSH: &model.SSHResult{Banner: "SSH-2.0-OpenSSH_9.9", KexAlgorithms: []model.SSHAlgorithm{{Name: "mlkem768x25519-sha256", Strength: "strong", Quantum: model.QuantumHybrid}}, HostKeys: []model.CertInfo{{Kind: "ssh-public-key", KeyAlgorithm: "Ed25519"}}}},
 			{Host: "down.example.com", Port: 443, Protocol: "closed", Error: "connection refused"},
@@ -83,7 +85,8 @@ func TestAllFormats(t *testing.T) {
 				!strings.Contains(out, "<h3>VNC</h3>") || !strings.Contains(out, "Microsoft Active Directory") ||
 				!strings.Contains(out, "SQL Server 2022") || !strings.Contains(out, "CN=RADIUS CA") ||
 				!strings.Contains(out, "<h3>MongoDB</h3>") || !strings.Contains(out, "<h3>Valkey</h3>") ||
-				!strings.Contains(out, "<h3>CAA</h3>") || !strings.Contains(out, "_443._tcp.example.com") {
+				!strings.Contains(out, "<h3>CAA</h3>") || !strings.Contains(out, "_443._tcp.example.com") ||
+				!strings.Contains(out, "http://ocsp.example") || !strings.Contains(out, "Certificate Transparency") {
 				t.Fatal("html missing content")
 			}
 		case "pdf":

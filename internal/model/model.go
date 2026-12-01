@@ -274,6 +274,10 @@ type TLSResult struct {
 	ChainTrusted         *bool      `json:"chainTrusted,omitempty"`
 	ChainError           string     `json:"chainError,omitempty"`
 	HostnameMatch        *bool      `json:"hostnameMatch,omitempty"`
+	// Revocation is the live OCSP / CRL check of the first chain's leaf.
+	Revocation *RevocationResult `json:"revocation,omitempty"`
+	// CT summarises Certificate Transparency for the first chain's leaf.
+	CT *CTResult `json:"ct,omitempty"`
 }
 
 // Vulnerability statuses.
@@ -1013,4 +1017,70 @@ type TLSARecord struct {
 	MatchingType int    `json:"matchingType"`
 	Data         string `json:"data"`
 	Matches      bool   `json:"matches"`
+}
+
+// RevocationResult is the live revocation status of a served certificate.
+type RevocationResult struct {
+	OCSP        *OCSPCheck `json:"ocsp,omitempty"`
+	CRL         *CRLCheck  `json:"crl,omitempty"`
+	MustStaple  bool       `json:"mustStaple,omitempty"`  // TLS Feature status_request
+	Stapled     bool       `json:"stapled,omitempty"`     // OCSP response stapled in TLS
+	IssuerKnown bool       `json:"issuerKnown,omitempty"` // issuer certificate available (needed for both checks)
+}
+
+// OCSPCheck is one OCSP query.
+type OCSPCheck struct {
+	URL            string     `json:"url"`
+	Status         string     `json:"status,omitempty"` // good, revoked, unknown
+	ProducedAt     time.Time  `json:"producedAt,omitempty"`
+	ThisUpdate     time.Time  `json:"thisUpdate,omitempty"`
+	NextUpdate     *time.Time `json:"nextUpdate,omitempty"`
+	RevokedAt      *time.Time `json:"revokedAt,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	Signer         string     `json:"signer,omitempty"` // issuer or delegated responder
+	SignatureValid bool       `json:"signatureValid,omitempty"`
+	SignatureError string     `json:"signatureError,omitempty"`
+	ResponseMs     int        `json:"responseMs,omitempty"`
+	Error          string     `json:"error,omitempty"`
+}
+
+// CRLCheck is one CRL download.
+type CRLCheck struct {
+	URL            string     `json:"url"`
+	Size           int        `json:"size,omitempty"`
+	Entries        int        `json:"entries,omitempty"`
+	ThisUpdate     time.Time  `json:"thisUpdate,omitempty"`
+	NextUpdate     *time.Time `json:"nextUpdate,omitempty"`
+	SignatureValid bool       `json:"signatureValid,omitempty"`
+	SignatureError string     `json:"signatureError,omitempty"`
+	Revoked        bool       `json:"revoked,omitempty"`
+	RevokedAt      *time.Time `json:"revokedAt,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	FetchMs        int        `json:"fetchMs,omitempty"`
+	Error          string     `json:"error,omitempty"`
+}
+
+// CTResult is Certificate Transparency information for a leaf.
+type CTResult struct {
+	Embedded     int       `json:"embedded"`     // SCTs in the certificate
+	TLSExtension int       `json:"tlsExtension"` // SCTs in the TLS handshake
+	Logs         []string  `json:"logs,omitempty"`
+	LifetimeDays int       `json:"lifetimeDays"`
+	Required     int       `json:"required"` // SCTs required by Chrome/Apple policy
+	Search       *CTSearch `json:"search,omitempty"`
+}
+
+// CTSearch is recent issuance for a domain found in CT logs (crt.sh).
+type CTSearch struct {
+	Domain  string     `json:"domain"`
+	Days    int        `json:"days"`
+	Total   int        `json:"total"`
+	Issuers []CTIssuer `json:"issuers,omitempty"`
+	Error   string     `json:"error,omitempty"`
+}
+
+// CTIssuer counts certificates per issuer.
+type CTIssuer struct {
+	Issuer string `json:"issuer"`
+	Count  int    `json:"count"`
 }

@@ -50,6 +50,7 @@ type options struct {
 	wgConfigFile                   string
 	wgConfig                       *wgscan.Config
 	quic                           bool
+	crtshDays                      int
 	noAIA                          bool
 	sigWarn, sigCrit               int
 	cachePath                      string
@@ -138,6 +139,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	str(&o.krbUser, []string{"krb-user"}, "", "Kerberos principal for probes (default: Administrator, then krbtgt)")
 	str(&o.snmpCommunities, []string{"snmp-communities"}, "", "comma-separated SNMPv1/v2c communities to try (default \"public\")")
 	str(&o.wgConfigFile, []string{"wg-config"}, "", "WireGuard client config (wg-quick format) for an authenticated handshake check")
+	fs.IntVar(&o.crtshDays, "crtsh", 0, "search crt.sh (CT logs) for certificates issued for each target's domain in the last N days (sends the domain to crt.sh; 0 = off)")
 	fs.BoolVar(&o.quic, "quic", false, "also check QUIC / HTTP/3 (UDP) on every TLS target on port 443")
 	fs.BoolVar(&o.noAIA, "no-aia", false, "do not download missing intermediate certificates from AIA URLs")
 	str(&o.resolver, []string{"resolver"}, "", "DNS resolver (host[:port]) for dnssec: targets (default: system resolver)")
@@ -339,7 +341,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		cfg := scanner.Config{Targets: targets, Ports: o.ports, Protocol: o.protocol, StartTLS: o.starttls,
 			SNI: o.sni, Quick: o.quick, Safe: o.safe, Timeout: o.timeout, Concurrency: o.concurrency,
 			ExpiryWarnDays: o.expiryWarn, ExpiryCritDays: o.expiryCrit, SigExpiryWarnDays: o.sigWarn, SigExpiryCritDays: o.sigCrit,
-			Disable: disabled, Resolver: o.resolver, NoAIA: o.noAIA, KrbRealm: o.krbRealm, KrbUser: o.krbUser, SNMPCommunities: splitList(o.snmpCommunities), WireGuard: o.wgConfig, QUIC: o.quic}
+			Disable: disabled, Resolver: o.resolver, NoAIA: o.noAIA, KrbRealm: o.krbRealm, KrbUser: o.krbUser, SNMPCommunities: splitList(o.snmpCommunities), WireGuard: o.wgConfig, QUIC: o.quic, CrtshDays: o.crtshDays}
 		if o.starttls != "auto" && o.starttls != "none" && !tlsscan.ValidStartTLS(o.starttls) {
 			fmt.Fprintf(stderr, "invalid --starttls %q\n", o.starttls)
 			return 1
@@ -416,7 +418,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // "qcertchecker example.com -p 443" works like most CLIs.
 func reorder(args []string) []string {
 	var flags, pos []string
-	valueFlags := map[string]bool{"wg-config": true, "max-endpoints": true, "snmp-communities": true, "krb-realm": true, "krb-user": true, "lang": true, "disable": true, "enable": true, "resolver": true, "sig-expiry-warn": true, "sig-expiry-crit": true, "cache": true, "cache-exclude": true, "cache-unexclude": true, "cache-drop": true, "threads": true, "t": true, "port": true, "web-port": true, "expiry-warn": true, "expiry-crit": true, "sort": true, "ports": true, "p": true, "protocol": true, "starttls": true, "sni": true, "timeout": true,
+	valueFlags := map[string]bool{"crtsh": true, "wg-config": true, "max-endpoints": true, "snmp-communities": true, "krb-realm": true, "krb-user": true, "lang": true, "disable": true, "enable": true, "resolver": true, "sig-expiry-warn": true, "sig-expiry-crit": true, "cache": true, "cache-exclude": true, "cache-unexclude": true, "cache-drop": true, "threads": true, "t": true, "port": true, "web-port": true, "expiry-warn": true, "expiry-crit": true, "sort": true, "ports": true, "p": true, "protocol": true, "starttls": true, "sni": true, "timeout": true,
 		"concurrency": true, "c": true, "file": true, "f": true, "targets-file": true, "iL": true, "format": true, "out": true,
 		"o": true, "fail-on": true, "listen": true, "web-user": true, "web-pass": true}
 	for i := 0; i < len(args); i++ {
@@ -521,6 +523,7 @@ func runWeb(o options, cache *certcache.Store, disabled []string, stderr io.Writ
 	s.ScanConfig.KrbRealm, s.ScanConfig.KrbUser = o.krbRealm, o.krbUser
 	s.ScanConfig.SNMPCommunities = splitList(o.snmpCommunities)
 	s.ScanConfig.WireGuard, s.ScanConfig.QUIC = o.wgConfig, o.quic
+	s.ScanConfig.CrtshDays = o.crtshDays
 	s.ScanConfig.Concurrency = o.concurrency
 	s.ScanConfig.Safe = o.safe
 	pass := o.webPass
