@@ -860,7 +860,7 @@
   }
 
   // ------------------------------------------------- RDP / IKE / DNS(SEC)
-  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard", nts: "NTS", ipmi: "IPMI", vnc: "VNC", ldap: "LDAP" };
+  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard", nts: "NTS", ipmi: "IPMI", vnc: "VNC", ldap: "LDAP", mssql: "SQL Server", radsec: "RadSec" };
   // UDP-only protocols: the card header shows "port/udp" so a QUIC card is
   // distinguishable from the TCP (TLS) card of the same host:port.
   const UDP_PROTOS = new Set(["quic", "wireguard", "ipmi"]);
@@ -1252,6 +1252,56 @@
       l.error ? el("p", { class: "error", text: _t("LDAP error: {err}", { err: l.error }) }) : null);
   }
 
+  // ------------------------------------------------------------ SQL Server
+  // encryptionCode: 0 ENCRYPT_OFF (login only), 1 ON, 2 NOT_SUP, 3 REQ
+  const MSSQL_ENC_CLS = { 0: "vs-orange", 1: "vs-ok", 2: "vs-bad", 3: "vs-ok" };
+  const MSSQL_ENC_TXT = { 0: N_("login only"), 1: N_("on"), 2: N_("not supported"), 3: N_("required") };
+  const mssqlWeak = (m) => !!m && (m.encryptionCode === 0 || m.encryptionCode === 2);
+  function mssqlEncPill(m) {
+    const c = m.encryptionCode;
+    return el("span", { class: "vstat " + (MSSQL_ENC_CLS[c] || "vs-na"), text: MSSQL_ENC_TXT[c] ? _t(MSSQL_ENC_TXT[c]) : (m.encryption || "—"), title: m.encryption || null });
+  }
+  function mssqlLife(m) {
+    if (!m.major) return null;
+    if (m.major <= 13) return { cls: "vs-bad", text: _t("end of life") };
+    if (m.major === 14) return { cls: "vs-warn", text: _t("nearing end of support") };
+    return null;
+  }
+  function mssqlProductPill(m) {
+    const l = mssqlLife(m);
+    return el("span", { class: "vstat " + (l ? l.cls : "vs-na"), text: m.product || ("SQL Server " + (m.version || "")), title: l ? l.text : null });
+  }
+  function mssqlBox(m) {
+    const g = el("div", { class: "kv-grid" });
+    const l = mssqlLife(m);
+    g.appendChild(kvCellNode(_t("Product"), m.product || m.major ? [m.product || String(m.major), l ? el("span", { class: "vstat " + l.cls, text: l.text }) : null] : el("span", { class: "v-unk", text: "—" })));
+    g.appendChild(textCell(_t("Version"), m.version, "mono"));
+    g.appendChild(kvCellNode(_t("Encryption"), mssqlEncPill(m), m.encryption || ""));
+    g.appendChild(kvCellNode(_t("TDS 8.0 (strict)"), m.strictOnly ? el("span", { class: "v-good", text: _t("strict (TDS 8.0) only") })
+      : el("span", { class: m.tds8 ? "v-good" : "", text: m.tds8 ? _t("accepted") : _t("no") }),
+    _t("TDS 8.0 starts with TLS before any TDS packet (Encrypt=Strict)")));
+    g.appendChild(boolCell("MARS", !!m.mars, { good: null, tip: _t("Multiple Active Result Sets") }));
+    g.appendChild(boolCell(_t("TLS analysed"), !!m.tlsScanned, { good: null }));
+    return sub("SQL Server", null, g,
+      m.encryptionCode === 0 ? el("p", { class: "note v-warn", text: _t("Only the login is encrypted; queries and results travel in clear text unless the client forces encryption.") }) : null,
+      m.encryptionCode === 2 ? el("p", { class: "note v-bad", text: _t("The server does not support encryption: logins and data travel in clear text.") }) : null,
+      el("p", { class: "note", text: _t("Only the PRELOGIN exchange is performed; the scanner never logs in.") }),
+      m.error ? el("p", { class: "error", text: _t("SQL Server error: {err}", { err: m.error }) }) : null);
+  }
+
+  // ------------------------------------------------------------ RadSec
+  function radsecBox(r) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell(_t("Client certificate required"), !!r.clientCertRequested, { good: true, tip: _t("RFC 6614 requires mutual TLS") }));
+    g.appendChild(kvCellNode("RADIUS/1.1", r.radius11 ? el("span", { class: "v-good", text: _t("yes") }) : el("span", { text: _t("no") }),
+      _t("ALPN radius/1.1 (RFC 9765) removes the MD5-based authenticators")));
+    const kv = kvList();
+    kv.add(_t("Accepted client CAs"), isArr(r.acceptableCas) ? el("ul", { class: "plain-list mono" }, r.acceptableCas.map((x) => el("li", { text: x }))) : null);
+    return sub("RadSec", null, g, kv,
+      !r.radius11 ? el("p", { class: "note", text: _t("MD5 authenticators remain inside the tunnel.") }) : null,
+      r.error ? el("p", { class: "error", text: _t("RadSec error: {err}", { err: r.error }) }) : null);
+  }
+
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
   function ikeBox(k, key) {
     const g = el("div", { class: "kv-grid" });
@@ -1513,6 +1563,13 @@
         ? el("span", { class: "vstat vs-ok", text: "PSK", title: _t("yes — post-quantum mitigation") })
         : el("span", { class: "vstat vs-warn", text: _t("no PSK"), title: _t("A preshared key is WireGuard's only protection against a future quantum computer") }));
     }
+    if (s.mssql) {
+      if (s.mssql.product || s.mssql.major) meta.push(mssqlProductPill(s.mssql));
+      meta.push(mssqlEncPill(s.mssql));
+      if (s.mssql.strictOnly) meta.push(el("span", { class: "vstat vs-ok", text: _t("strict (TDS 8.0) only") }));
+    }
+    if (s.radsec && !s.radsec.clientCertRequested) meta.push(el("span", { class: "vstat vs-bad", text: _t("no client certificate") }));
+    if (s.radsec && s.radsec.radius11) meta.push(el("span", { class: "tag tag-active", text: "RADIUS/1.1" }));
     if (s.ldap) {
       if (s.protocol !== "ldap") meta.push(protoPill("ldap"));
       if (s.protocol === "ldap" && !s.ldap.startTls) meta.push(el("span", { class: "vstat vs-bad", text: _t("no StartTLS") }));
@@ -1579,6 +1636,8 @@
       if (s.quic) body.appendChild(quicBox(s.quic, key));
       if (s.nts) body.appendChild(ntsBox(s.nts));
       if (s.ldap) body.appendChild(ldapBox(s.ldap));
+      if (s.mssql) body.appendChild(mssqlBox(s.mssql));
+      if (s.radsec) body.appendChild(radsecBox(s.radsec));
       if (s.vnc) body.appendChild(vncBox(s.vnc, key));
       if (s.ipmi) body.appendChild(ipmiBox(s.ipmi));
       if (s.tls && isArr(s.tls.vulnerabilities)) {
@@ -1741,6 +1800,16 @@
         const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
         const n = svcs.filter(pr).length;
         add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.mssql)) {
+        const pr = (s) => mssqlWeak(s.mssql);
+        const n = svcs.filter(pr).length;
+        add({ id: "mssql-noenc", n, label: N_("SQL Server without forced encryption"), tip: N_("SQL Server instances that only encrypt the login or do not support encryption"), cls: n ? "stat-bad" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.radsec)) {
+        const pr = (s) => !!s.radsec && !s.radsec.clientCertRequested;
+        const n = svcs.filter(pr).length;
+        add({ id: "radsec-nocert", n, label: N_("RadSec without client cert"), tip: N_("RadSec servers that do not request a client certificate (RFC 6614 requires mutual TLS)"), cls: n ? "stat-bad" : "stat-good", svc: pr });
       }
       if (svcs.some((s) => s.vnc)) {
         const pr = (s) => vncWeak(s.vnc);
@@ -2246,7 +2315,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.mssqlradsec", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -2285,8 +2354,8 @@
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
     "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
-    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap"];
+    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "check-mssql", "check-radsec", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {
