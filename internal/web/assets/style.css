@@ -452,6 +452,7 @@ button.stat.active { box-shadow: 0 0 0 2px var(--accent); border-color: var(--ac
 .vs-bad { background: var(--red); color: var(--on-alert); }
 .vs-ok { background: color-mix(in srgb, var(--green) 22%, transparent); color: var(--green); border-color: color-mix(in srgb, var(--green) 50%, transparent); }
 .vs-warn { background: var(--yellow); color: var(--on-color); }
+.vs-orange { background: var(--orange); color: var(--on-color); }
 .vs-na { background: var(--bg-panel); color: var(--text-dim); border-color: var(--border); }
 .tag { display: inline-block; font-size: .66rem; font-weight: 700; padding: 0 6px; border-radius: 5px; border: 1px solid var(--border); text-transform: uppercase; letter-spacing: .3px; white-space: nowrap; }
 .tag-active { color: var(--accent-2); border-color: var(--accent-2); }

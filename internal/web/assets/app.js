@@ -860,7 +860,7 @@
   }
 
   // ------------------------------------------------- RDP / IKE / DNS(SEC)
-  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard", nts: "NTS", ipmi: "IPMI" };
+  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard", nts: "NTS", ipmi: "IPMI", vnc: "VNC", ldap: "LDAP" };
   // UDP-only protocols: the card header shows "port/udp" so a QUIC card is
   // distinguishable from the TCP (TLS) card of the same host:port.
   const UDP_PROTOS = new Set(["quic", "wireguard", "ipmi"]);
@@ -1185,6 +1185,73 @@
       m.error ? el("p", { class: "error", text: _t("IPMI error: {err}", { err: m.error }) }) : null);
   }
 
+  // ------------------------------------------------------------ VNC
+  const VNC_RATING_CLS = { "no authentication": "vs-bad", "weak, unencrypted": "vs-bad", "anonymous TLS": "vs-orange", "proprietary encryption": "vs-warn", "certificate TLS": "vs-ok" };
+  const VNC_RANK = { "no authentication": 5, "weak, unencrypted": 4, "anonymous TLS": 3, "proprietary encryption": 2, "certificate TLS": 1 };
+  const vncRatingPill = (r) => el("span", { class: "vstat " + (VNC_RATING_CLS[r] || "vs-na"), text: _v("vncrating", r || "unknown") });
+  const vncWeak = (v) => !!v && (v.security || []).some((x) => x.rating === "no authentication" || x.rating === "weak, unencrypted");
+  function vncBox(v, key) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(textCell(_t("RFB version"), v.version, "mono"));
+    const out = [g];
+    if (isArr(v.security)) {
+      out.push(dataTable({
+        key: key + ":vnc", rows: v.security,
+        cols: [
+          { h: _t("Security type"), get: (x) => x.name },
+          { h: "ID", type: "num", get: (x) => x.id },
+          { h: _t("Rating"), type: "num", first: "desc", get: (x) => VNC_RANK[x.rating] || 0 },
+        ],
+        row: (x) => el("tr", { class: VNC_RATING_CLS[x.rating] === "vs-bad" ? "row-bad" : null },
+          td(x.name || "", "nowrap"), td(x.id !== undefined ? String(x.id) : "", "mono"), td(vncRatingPill(x.rating), "nowrap")),
+      }));
+    }
+    out.push(el("p", { class: "note", text: _t("Read before authentication; the scanner never logs in.") }));
+    if (v.error) out.push(el("p", { class: "error", text: _t("VNC error: {err}", { err: v.error }) }));
+    return sub("VNC", null, out);
+  }
+
+  // ------------------------------------------------------------ LDAP
+  // AD functional levels arrive as names ("Windows Server 2008 R2").
+  function adLevelPill(name) {
+    const n = String(name || "");
+    const cls = /2000|2003/.test(n) ? "vs-bad" : /2008/.test(n) ? "vs-orange" : /2012/.test(n) ? "vs-warn" : /20\d\d/.test(n) ? "vs-ok" : "vs-na";
+    return el("span", { class: "vstat " + cls, text: n, title: cls === "vs-bad" || cls === "vs-orange" ? _t("Unsupported Windows Server version") : null });
+  }
+  function ldapBox(l) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(textCell(_t("Vendor"), l.vendor));
+    g.appendChild(boolCell("Active Directory", !!l.activeDirectory, { good: null }));
+    g.appendChild(boolCell(_t("Queried over TLS (LDAPS)"), !!l.overTls, { good: null }));
+    g.appendChild(boolCell(_t("StartTLS advertised"), !!l.startTls, l.overTls ? { good: null } : { good: true, tip: _t("Without StartTLS, binds and queries on this port travel in clear text") }));
+    g.appendChild(boolCell(_t("rootDSE readable"), !!l.rootDse, { good: null }));
+    const ab = l.anonymousBind;
+    g.appendChild(kvCellNode(_t("Anonymous bind"), !ab ? el("span", { class: "v-unk", text: "—" })
+      : ab === "accepted" ? el("span", { class: "v-warn", text: _t("accepted") })
+        : el("span", { class: "v-good mono", text: _t("refused: {code}", { code: ab }) }),
+    _t("Whether an anonymous simple bind is accepted (searches may still be restricted)")));
+    const kv = kvList();
+    kv.add(_t("Versions"), isArr(l.versions) ? el("span", { class: "pill-row" }, l.versions.map((x) =>
+      el("span", { class: "vstat " + (/v2/i.test(x) ? "vs-warn" : "vs-ok"), text: x, title: /v2/i.test(x) ? _t("LDAPv2 is historic (RFC 3494)") : null }))) : null);
+    kv.add(_t("SASL mechanisms"), isArr(l.saslMechanisms) ? el("span", { class: "pill-row" }, l.saslMechanisms.map((m) => {
+      const u = String(m).toUpperCase();
+      const weak = u === "DIGEST-MD5" || u === "CRAM-MD5";
+      const clear = (u === "PLAIN" || u === "LOGIN") && !l.overTls;
+      return el("span", { class: "vstat mono " + (weak || clear ? "vs-warn" : "vs-na"), text: m,
+        title: weak ? _t("MD5-based mechanism (deprecated)") : clear ? _t("Sends the password in clear text unless StartTLS is used first") : null });
+    })) : null);
+    if (l.domainLevel || l.forestLevel || l.dcLevel) {
+      kv.add(_t("Domain level"), l.domainLevel ? adLevelPill(l.domainLevel) : null);
+      kv.add(_t("Forest level"), l.forestLevel ? adLevelPill(l.forestLevel) : null);
+      kv.add(_t("Domain controller level"), l.dcLevel ? adLevelPill(l.dcLevel) : null);
+    }
+    kv.add(_t("Naming contexts"), isArr(l.namingContexts) ? chips(l.namingContexts) : null);
+    kv.add(_t("DNS host name"), l.dnsHostName, "mono wrap-any");
+    return sub("LDAP", null, g, kv,
+      l.activeDirectory ? el("p", { class: "note", text: _t("LDAP signing and channel binding enforcement cannot be verified without credentials.") }) : null,
+      l.error ? el("p", { class: "error", text: _t("LDAP error: {err}", { err: l.error }) }) : null);
+  }
+
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
   function ikeBox(k, key) {
     const g = el("div", { class: "kv-grid" });
@@ -1446,6 +1513,16 @@
         ? el("span", { class: "vstat vs-ok", text: "PSK", title: _t("yes — post-quantum mitigation") })
         : el("span", { class: "vstat vs-warn", text: _t("no PSK"), title: _t("A preshared key is WireGuard's only protection against a future quantum computer") }));
     }
+    if (s.ldap) {
+      if (s.protocol !== "ldap") meta.push(protoPill("ldap"));
+      if (s.protocol === "ldap" && !s.ldap.startTls) meta.push(el("span", { class: "vstat vs-bad", text: _t("no StartTLS") }));
+      if (s.ldap.activeDirectory) meta.push(el("span", { class: "tag tag-active", text: "AD" }));
+    }
+    if (s.vnc) {
+      const worst = (s.vnc.security || []).reduce((a, x) => ((VNC_RANK[x.rating] || 0) > (VNC_RANK[a] || 0) ? x.rating : a), "");
+      if (s.vnc.version) meta.push(el("span", { class: "mono", text: "RFB " + s.vnc.version }));
+      if (worst) meta.push(vncRatingPill(worst));
+    }
     if (s.nts && typeof s.nts.cookies === "number" && s.nts.cookies < 8) meta.push(el("span", { class: "vstat " + (s.nts.cookies ? "vs-warn" : "vs-bad"), text: _n("{n} cookie", "{n} cookies", s.nts.cookies) }));
     if (s.ipmi) {
       if (s.ipmi.ipmi20) meta.push(el("span", { class: "vstat vs-warn", text: "IPMI 2.0", title: _t("RAKP exposes password hashes, CVE-2013-4786 — advisory, not tested") }));
@@ -1501,6 +1578,8 @@
       if (s.wireguard) body.appendChild(wgBox(s.wireguard));
       if (s.quic) body.appendChild(quicBox(s.quic, key));
       if (s.nts) body.appendChild(ntsBox(s.nts));
+      if (s.ldap) body.appendChild(ldapBox(s.ldap));
+      if (s.vnc) body.appendChild(vncBox(s.vnc, key));
       if (s.ipmi) body.appendChild(ipmiBox(s.ipmi));
       if (s.tls && isArr(s.tls.vulnerabilities)) {
         const vs = s.tls.vulnerabilities;
@@ -1636,7 +1715,7 @@
       for (const p of Object.keys(PROTO_NAMES)) {
         const n = byP[p] || 0;
         known += n;
-        if (n && p !== "ipmi") add({ id: "proto:" + p, n, label: PROTO_TILE[p] || PROTO_NAMES[p], raw: true, tip: () => _n("{n} service detected as {p}", "{n} services detected as {p}", n, { p: PROTO_NAMES[p] }), svc: (s) => s.protocol === p });
+        if (n && p !== "ipmi" && p !== "ldap") add({ id: "proto:" + p, n, label: PROTO_TILE[p] || PROTO_NAMES[p], raw: true, tip: () => _n("{n} service detected as {p}", "{n} services detected as {p}", n, { p: PROTO_NAMES[p] }), svc: (s) => s.protocol === p });
       }
       const other = svcs.length - known;
       if (other) add({ id: "proto:other", n: other, label: N_("closed / other"), tip: N_("Closed or disabled ports, errors or unknown protocols"), svc: (s) => !PROTO_NAMES[s.protocol] });
@@ -1662,6 +1741,16 @@
         const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
         const n = svcs.filter(pr).length;
         add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.vnc)) {
+        const pr = (s) => vncWeak(s.vnc);
+        const n = svcs.filter(pr).length;
+        add({ id: "vnc-weak", n, label: N_("VNC without auth / unencrypted"), tip: N_("VNC servers offering no authentication or only the weak, unencrypted VNC password scheme"), cls: n ? "stat-bad" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.ldap)) {
+        const pr = (s) => s.protocol === "ldap";
+        const n = svcs.filter(pr).length;
+        add({ id: "ldap-plain", n, label: N_("LDAP without StartTLS"), tip: N_("LDAP servers that do not offer StartTLS (binds travel in clear text)"), cls: n ? "stat-bad" : "stat-good", svc: pr });
       }
       if (byP.ipmi) {
         const pr = (s) => s.protocol === "ipmi";
@@ -2157,7 +2246,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -2196,8 +2285,8 @@
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
     "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
-    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi"];
+    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {
