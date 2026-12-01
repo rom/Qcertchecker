@@ -418,6 +418,12 @@ func textService(t *tw, s model.ServiceResult) {
 	if s.QUIC != nil {
 		textQUIC(t, s.QUIC)
 	}
+	if s.NTS != nil {
+		textNTS(t, s.NTS)
+	}
+	if s.IPMI != nil {
+		textIPMI(t, s.IPMI)
+	}
 	if len(s.Findings) > 0 {
 		t.f(t.l("  %s\n"), t.c(cBold, t.l("Findings")))
 		for _, f := range s.Findings {
@@ -891,4 +897,23 @@ func textQUIC(t *tw, r *model.QUICResult) {
 	if r.Error != "" {
 		t.f("  %s\n", t.c(cDim, r.Error))
 	}
+}
+
+func textNTS(t *tw, r *model.NTSResult) {
+	t.f(t.l("  %s next protocol %s  AEAD %s  cookies %d (%d bytes)\n"), t.c(cBold, t.l("NTS-KE:")), dash(strings.Join(r.NextProtocols, ", ")), dash(r.AEAD), r.Cookies, r.CookieSize)
+	if len(r.AEADSupported) > 0 {
+		t.f(t.l("  AEAD algorithms accepted: %s\n"), strings.Join(r.AEADSupported, ", "))
+	}
+	if r.NTPServer != "" || r.NTPPort != 0 {
+		t.f(t.l("  NTP server %s port %d\n"), dash(r.NTPServer), r.NTPPort)
+	}
+	if r.Error != "" {
+		t.f("  %s\n", t.c(cDim, r.Error))
+	}
+}
+
+func textIPMI(t *tw, r *model.IPMIResult) {
+	t.f(t.l("  %s IPMI 1.5 %s  IPMI 2.0 %s  vendor %s\n"), t.c(cBold, t.l("IPMI:")), t.on(r.IPMI15), t.on(r.IPMI20), dash(r.Vendor))
+	t.f(t.l("  Auth types: %s  anonymous login: %s  null users: %s  per-message auth disabled: %s  KG set: %s\n"),
+		dash(strings.Join(r.AuthTypes, ", ")), t.on(r.AnonymousLogin), t.on(r.NullUsers), t.on(r.PerMessageAuthDisabled), t.on(r.KGSet))
 }

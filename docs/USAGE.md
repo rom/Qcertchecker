@@ -31,6 +31,8 @@ Flags may appear before or after targets.
 | `wireguard://host[:port]`, `wg://host`, `host:51820` | WireGuard (UDP); an authenticated handshake with `--wg-config` |
 | `quic://host[:port]`, `h3://host` | QUIC / HTTP/3 on UDP 443 |
 | `doq://host` | DNS over QUIC on UDP 853 |
+| `nts://host[:port]`, `host:4460` | NTS key establishment (TLS 1.3, ALPN `ntske/1`) |
+| `ipmi://host[:port]`, `host:623` | IPMI / BMC (UDP) |
 | `10.0.0.0/28`, `10.0.0.1-20`, `10.0.0.*`, `2001:db8::1-2001:db8::ff` | ranges |
 
 Use `--targets-file FILE` (or `-iL`) to read targets one per line (`-` reads
@@ -40,8 +42,8 @@ stdin; `#` starts a comment).
 
 | Flag | Default | Description |
 |---|---|---|
-| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500, OpenVPN 1194 and WireGuard UDP 51820) |
-| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `mail`. A skipped endpoint is listed with "… checks disabled" |
+| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500, IPMI UDP 623, OpenVPN 1194 and WireGuard UDP 51820) |
+| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `nts`, `ipmi`, `mail`. A skipped endpoint is listed with "… checks disabled" |
 | `--krb-realm` / `--krb-user` | derived / `Administrator`, then `krbtgt` | Kerberos realm and principal used for the AS-REQ probes |
 | `--snmp-communities` | `public` | comma-separated SNMPv1/v2c community strings to try (read-only GetRequest for sysDescr) |
 | `--wg-config` | | WireGuard client configuration (wg-quick format) for an authenticated handshake check |
@@ -306,6 +308,43 @@ handshakes then run up to the server's Finished, one per key-exchange group
 cipher suite is shown, because Go's TLS client can't restrict TLS 1.3
 suites. No stream is opened.
 
+## NTS and IPMI ratings
+
+**NTS (Network Time Security, RFC 8915)**
+
+| Finding | Severity |
+|---|---|
+| NTS-KE exchange failed, or no cookies issued | high |
+| NTS-KE accepts TLS 1.2 or older (TLS 1.3 is required) | medium |
+| Mandatory AEAD_AES_SIV_CMAC_256 not supported | medium |
+| Fewer than 8 cookies | low |
+| Warning record | low |
+| NTP redirected to another server or port | info |
+| TLS checks | the full TLS analysis, using ALPN `ntske/1` |
+
+The scanner sends a real key-establishment request after a TLS 1.3
+handshake. It reports the negotiated next protocol and AEAD algorithm, the
+cookies issued and any NTP server/port negotiation. Each AEAD algorithm is
+then offered on its own to list what the server accepts. No NTP time
+request is sent.
+
+**IPMI (UDP 623)**
+
+Only the standard, unauthenticated *Get Channel Authentication
+Capabilities* request is sent, as management tools and nmap's
+`ipmi-version` do. No session is opened and no credentials are used.
+
+| Finding | Severity |
+|---|---|
+| IPMI 2.0 enabled: RAKP lets anyone with a valid user name obtain a salted password hash for offline cracking (CVE-2013-4786; protocol design, **not tested**) | high |
+| Anonymous login or null user names enabled | high |
+| IPMI 1.5 auth types *none* or *straight password* | high |
+| IPMI 1.5 MD2 / MD5, per-message or user-level authentication disabled | medium |
+| IPMI reachable at all (keep BMCs on an isolated management network) | medium |
+| BMC key (KG) not set | low |
+| Check that cipher suite 0 is disabled (**not tested**, it would need an authentication attempt) | info |
+| BMC vendor (from the IANA enterprise number) | info |
+
 **Certificate chain**
 
 | Finding | Severity |
@@ -399,8 +438,6 @@ anyone who can reach it can make the host scan arbitrary targets.
 Not implemented yet. These are the crypto-bearing services where scanning
 pays off most:
 
-- **NTS (TCP 4460)**: authenticated time; NTS-KE is TLS 1.3.
-- **IPMI / BMC (UDP 623)**: RAKP password-hash disclosure, cipher zero.
 - **VNC (TCP 5900)**: security types None or VNC-auth (DES).
 - **LDAP signing / channel binding**, **MSSQL (TDS) TLS (TCP 1433)**,
   **MongoDB / Redis TLS**, **RadSec (TCP 2083)**.

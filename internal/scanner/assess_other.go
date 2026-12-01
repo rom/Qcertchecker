@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -522,4 +523,92 @@ func quicFindings(r *model.QUICResult) []model.Finding {
 func AssessQUICOnly(s *model.ServiceResult) {
 	s.Quantum = &model.QuantumSummary{Verdict: "QUIC uses TLS 1.3; post-quantum readiness depends on the key-exchange groups, which could not be determined."}
 	finishGraded(s, quicFindings(s.QUIC), nil, nil)
+}
+
+func ntsFindings(r *model.NTSResult, t *model.TLSResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "nts", Title: title, Detail: detail})
+	}
+	if r.Error != "" {
+		add(model.SevHigh, "NTS-KE exchange failed", r.Error+". Clients cannot obtain NTS keys and cookies; they will fall back to unauthenticated NTP or fail.")
+		return f
+	}
+	if r.Cookies == 0 {
+		add(model.SevHigh, "NTS-KE issued no cookies", "Without cookies a client cannot send authenticated NTP requests.")
+	} else if r.Cookies < 8 {
+		add(model.SevLow, fmt.Sprintf("NTS-KE issued only %d cookies", r.Cookies), "RFC 8915 recommends eight, so a client can keep querying while packets are lost without re-running key establishment.")
+	}
+	if len(r.AEADSupported) > 0 && !slices.Contains(r.AEADSupported, "AEAD_AES_SIV_CMAC_256") {
+		add(model.SevMedium, "Mandatory AEAD_AES_SIV_CMAC_256 not supported", "RFC 8915 §5.1 requires it; clients that only implement it cannot connect. Accepted: "+strings.Join(r.AEADSupported, ", ")+".")
+	}
+	if r.NTPServer != "" || r.NTPPort != 0 {
+		add(model.SevInfo, "NTS-KE redirects NTP to another server or port", fmt.Sprintf("NTP server %q, port %d.", r.NTPServer, r.NTPPort))
+	}
+	if r.Warning != "" {
+		add(model.SevLow, "NTS-KE warning record", r.Warning)
+	}
+	if t != nil {
+		for _, p := range t.Protocols {
+			if p.Supported && p.Version < 0x0304 {
+				add(model.SevMedium, "NTS-KE accepts "+p.Name, "RFC 8915 §3 requires TLS 1.3 or later for NTS-KE.")
+			}
+		}
+	}
+	if len(f) == 0 {
+		add(model.SevOK, "NTS-KE works", fmt.Sprintf("%s negotiated, %d cookies of %d bytes issued.", r.AEAD, r.Cookies, r.CookieSize))
+	}
+	return f
+}
+
+// AssessNTSOnly grades an NTS-KE server whose TLS could not be analysed.
+func AssessNTSOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "NTS-KE keys are exported from TLS 1.3; post-quantum readiness depends on its key exchange, which could not be determined."}
+	finishGraded(s, ntsFindings(s.NTS, nil), nil, nil)
+}
+
+// AssessIPMI rates what an IPMI BMC advertises without authentication.
+func AssessIPMI(s *model.ServiceResult) {
+	r := s.IPMI
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "ipmi", Title: title, Detail: detail})
+	}
+	add(model.SevMedium, "IPMI reachable on the network", "A BMC has full control of the server (power, console, firmware). Keep IPMI on an isolated management network or VPN and never expose UDP 623 to untrusted networks.")
+	if r.IPMI20 {
+		add(model.SevHigh, "IPMI 2.0 RAKP exposes password hashes (CVE-2013-4786)", "By protocol design, a BMC sends a salted HMAC of a user's password to anyone who asks for a session with a valid user name, allowing offline cracking. It cannot be fixed by configuration: restrict network access, use long random BMC passwords, and disable unused accounts. (Not tested; this follows from IPMI 2.0 being enabled.)")
+		add(model.SevInfo, "Verify that IPMI cipher suite 0 is disabled", "Cipher suite 0 accepts any password on many BMCs (CVE-2013-4782 and vendor variants). It is not tested here, because testing requires an authentication attempt; check the BMC configuration (e.g. ipmitool lan print, 'Cipher Suite Priv Max').")
+	}
+	if r.AnonymousLogin {
+		add(model.SevHigh, "IPMI anonymous login enabled", "The BMC accepts a login with a null user name and null password. Disable it.")
+	}
+	if r.NullUsers {
+		add(model.SevHigh, "IPMI null user names enabled", "Accounts with an empty user name are allowed. Remove or disable them.")
+	}
+	for _, a := range r.AuthTypes {
+		switch a {
+		case "none":
+			add(model.SevHigh, "IPMI 1.5 authentication type 'none' offered", "IPMI 1.5 sessions can be opened without any authentication code.")
+		case "password":
+			add(model.SevHigh, "IPMI 1.5 straight-password authentication offered", "The password travels in clear text.")
+		case "MD2":
+			add(model.SevMedium, "IPMI 1.5 MD2 authentication offered", "MD2 is obsolete.")
+		case "MD5":
+			add(model.SevMedium, "IPMI 1.5 MD5 authentication offered", "IPMI 1.5 has no integrity for most messages and uses MD5; prefer IPMI 2.0 only, behind network restrictions.")
+		}
+	}
+	if r.PerMessageAuthDisabled {
+		add(model.SevMedium, "IPMI per-message authentication disabled", "IPMI 1.5 session messages after login are not authenticated and can be spoofed.")
+	}
+	if r.UserAuthDisabled {
+		add(model.SevMedium, "IPMI user-level authentication disabled", "User-level commands are accepted without authentication.")
+	}
+	if r.IPMI20 && !r.KGSet {
+		add(model.SevLow, "IPMI BMC key (KG) not set", "Without a KG key, the RMCP+ session keys depend only on the user password.")
+	}
+	if r.Vendor != "" {
+		add(model.SevInfo, "BMC vendor: "+r.Vendor, fmt.Sprintf("IANA enterprise number %d.", r.OEMID))
+	}
+	s.Quantum = &model.QuantumSummary{Verdict: "IPMI 2.0 (RMCP+) uses password-derived HMAC-SHA1/SHA256 and AES-128 keys; there is no public-key exchange to break, but the scheme's weakness is offline password cracking."}
+	finishGraded(s, f, nil, nil)
 }

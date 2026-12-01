@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Added
+- **NTS checks** (TCP 4460, `nts://`): TLS analysis with ALPN `ntske/1`,
+  plus a real NTS-KE request (next protocol, negotiated and accepted AEAD
+  algorithms, cookies, NTP server/port). Flags TLS < 1.3, a missing
+  AES-SIV-CMAC-256, and too few cookies.
+- **IPMI checks** (UDP 623, `ipmi://`): the unauthenticated Get Channel
+  Authentication Capabilities request (IPMI versions, auth types,
+  anonymous/null users, per-message auth, KG, vendor). RAKP hash
+  exposure and cipher suite 0 are advisories, not attempted.
+- `tlsscan.Options.ALPN` offers an ALPN in every probe, for services that
+  require one.
 - **WireGuard checks** (UDP 51820, `wireguard://`): closed vs. open/filtered
   without credentials. With `--wg-config`, an authenticated Noise_IKpsk2
   handshake check that verifies the server key and the preshared key, and

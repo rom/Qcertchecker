@@ -17,8 +17,10 @@ import (
 
 	"github.com/rom/qcertchecker/internal/dnsscan"
 	"github.com/rom/qcertchecker/internal/ikescan"
+	"github.com/rom/qcertchecker/internal/ipmiscan"
 	"github.com/rom/qcertchecker/internal/krbscan"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/ntsscan"
 	"github.com/rom/qcertchecker/internal/ovpnscan"
 	"github.com/rom/qcertchecker/internal/portspec"
 	"github.com/rom/qcertchecker/internal/quicscan"
@@ -94,7 +96,7 @@ type Job struct {
 }
 
 // Checks lists the check families that can be enabled or disabled.
-var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "mail"}
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "mail"}
 
 func (c Config) enabled(check string) bool {
 	for _, d := range c.Disable {
@@ -441,6 +443,10 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 			proto = "openvpn"
 		case j.Port == 51820:
 			proto = "wireguard"
+		case j.Port == 4460:
+			proto = "nts"
+		case j.Port == 623:
+			proto = "ipmi"
 		case starttls != "":
 			proto = "tls"
 		default:
@@ -513,6 +519,23 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		return r
 	case "quic":
 		return scanQUIC(ctx, cfg, j, r, dialHost, ip, log)
+	case "nts":
+		return scanNTS(ctx, cfg, j, r, dialHost, ip, log)
+	case "ipmi":
+		r.Protocol, r.Service = "ipmi", "ipmi (UDP)"
+		log("IPMI Get Channel Authentication Capabilities")
+		res, err := ipmiscan.Scan(ctx, dialHost, j.Port, ipmiscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial})
+		if err != nil {
+			r.Error = err.Error()
+			if strings.Contains(err.Error(), "closed") {
+				r.Protocol = "closed"
+			}
+			return r
+		}
+		r.IPMI = res
+		AssessIPMI(&r)
+		log("done, grade " + r.Grade)
+		return r
 	case "openvpn", "openvpn-udp", "openvpn-tcp":
 		return scanOpenVPN(ctx, cfg, j, r, dialHost, ip, proto, log)
 	case "smb":
@@ -753,6 +776,10 @@ func schemeTarget(spec string) (host, realm string, port int, proto string, ok b
 		proto, port, rest = "quic", 443, spec[5:]
 	case strings.HasPrefix(l, "doq://"):
 		proto, port, rest = "quic", 853, spec[6:]
+	case strings.HasPrefix(l, "nts://"):
+		proto, port, rest = "nts", 4460, spec[6:]
+	case strings.HasPrefix(l, "ipmi://"):
+		proto, port, rest = "ipmi", 623, spec[7:]
 	default:
 		return "", "", 0, "", false
 	}
@@ -910,6 +937,45 @@ func scanQUIC(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dia
 		ExpiryCritDays: cfg.ExpiryCritDays, FetchAIA: !cfg.NoAIA, Now: cfg.Now, Log: log})
 	sc.AnalyzeChain(ctx, t, certs, "QUIC handshake")
 	r.TLS = t
+	AssessTLS(&r)
+	log("done, grade " + r.Grade)
+	return r
+}
+
+// scanNTS runs the NTS-KE exchange and the TLS analysis (with ALPN ntske/1,
+// which NTS-KE servers may require).
+func scanNTS(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dialHost, ip string, log func(string)) model.ServiceResult {
+	r.Protocol, r.Service = "nts", "nts-ke (TLS)"
+	sni := cfg.SNI
+	if sni == "" && net.ParseIP(j.Host) == nil {
+		sni = j.Host
+	}
+	log("NTS-KE exchange")
+	nts, err := ntsscan.Scan(ctx, dialHost, j.Port, ntsscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, SNI: sni})
+	if err != nil {
+		if isConnErr(err) && !strings.Contains(err.Error(), "handshake") {
+			r.Protocol, r.Error = "closed", err.Error()
+			return r
+		}
+		nts = &model.NTSResult{Error: err.Error()}
+	}
+	r.NTS = nts
+	if !cfg.enabled("tls") {
+		AssessNTSOnly(&r)
+		return r
+	}
+	log("TLS scan (ALPN " + ntsscan.ALPN + ")")
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
+		ALPN: []string{ntsscan.ALPN}, NoHTTP: true, FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays,
+		ExpiryCritDays: cfg.ExpiryCritDays, Now: cfg.Now, Log: log, Dial: cfg.Dial})
+	res, err := sc.Scan(ctx)
+	if err != nil && (res == nil || len(res.Chains) == 0) {
+		r.Error = err.Error()
+		AssessNTSOnly(&r)
+		return r
+	}
+	tlsscan.SortSuites(res.CipherSuites)
+	r.TLS = res
 	AssessTLS(&r)
 	log("done, grade " + r.Grade)
 	return r

@@ -155,6 +155,17 @@ documents.
 - RFC 9369 (QUIC v2), RFC 8999 (version-independent properties), RFC 9114 (HTTP/3, ALPN h3), RFC 9250 (DNS over QUIC, ALPN doq).
 - Go `crypto/tls` QUICConn API (TLS 1.3 for QUIC).
 
+## NTS
+
+- RFC 8915 (Network Time Security for NTP): NTS-KE records, ALPN `ntske/1`, TLS 1.3 requirement, cookies, AEAD negotiation.
+- RFC 5297 (AES-SIV), RFC 8452 (AES-GCM-SIV); IANA "AEAD Algorithms" and "NTS Key Establishment Record Types" registries.
+
+## IPMI
+
+- Intelligent Platform Management Interface Specification v2.0 rev. 1.1: §13 (RMCP, RMCP+ and RAKP), §22.13 (Get Channel Authentication Capabilities).
+- CVE-2013-4786 (IPMI 2.0 RAKP password-hash disclosure), CVE-2013-4782 (cipher suite 0 authentication bypass), and Dan Farmer's "IPMI: Freight Train to Hell" (2013) and US-CERT TA13-207A (risks of BMCs on untrusted networks).
+- nmap `ipmi-version` script (the same unauthenticated discovery request).
+
 ## Certificate chains
 
 - RFC 5280 §4.2.1.9 (basicConstraints, pathLen), §4.2.1.3 (keyUsage), §4.2.2.1 (AIA caIssuers), §6 (path validation).

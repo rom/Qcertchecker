@@ -236,6 +236,12 @@ func writeMarkdown(w io.Writer, r *model.ScanResult, lang string) error {
 		if q := s.QUIC; q != nil {
 			fmt.Fprintf(&b, l("**QUIC:** handshake %v · ALPN %s · Retry %v · versions %s\n\n"), q.Handshake, q.ALPN, q.Retry, strings.Join(q.Versions, ", "))
 		}
+		if n := s.NTS; n != nil {
+			fmt.Fprintf(&b, l("**NTS-KE:** AEAD %s · accepted %s · cookies %d · NTP server %s port %d\n\n"), n.AEAD, strings.Join(n.AEADSupported, ", "), n.Cookies, n.NTPServer, n.NTPPort)
+		}
+		if p := s.IPMI; p != nil {
+			fmt.Fprintf(&b, l("**IPMI:** 1.5 %v · 2.0 %v · auth types %s · anonymous login %v · null users %v · vendor %s\n\n"), p.IPMI15, p.IPMI20, strings.Join(p.AuthTypes, ", "), p.AnonymousLogin, p.NullUsers, p.Vendor)
+		}
 		if k := s.KRB; k != nil {
 			fmt.Fprintf(&b, l("**Kerberos:** realm %s · principal %s (%s) · clock skew %s\n\n| Etype | Supported | Strength |\n|---|---|---|\n"), k.Realm, k.Principal, k.PrincipalStatus, k.ClockSkew)
 			for _, e := range k.Etypes {

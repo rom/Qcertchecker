@@ -602,6 +602,8 @@ type ServiceResult struct {
 	OpenVPN   *OpenVPNResult   `json:"openvpn,omitempty"`
 	WireGuard *WireGuardResult `json:"wireguard,omitempty"`
 	QUIC      *QUICResult      `json:"quic,omitempty"`
+	NTS       *NTSResult       `json:"nts,omitempty"`
+	IPMI      *IPMIResult      `json:"ipmi,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`
@@ -845,4 +847,35 @@ type QUICResult struct {
 	Retry           bool              `json:"retry,omitempty"` // address validation via Retry
 	TransportParams map[string]string `json:"transportParameters,omitempty"`
 	Error           string            `json:"error,omitempty"`
+}
+
+// NTSResult is a Network Time Security key-establishment (NTS-KE) check.
+// The TLS details are in ServiceResult.TLS.
+type NTSResult struct {
+	NextProtocols []string `json:"nextProtocols,omitempty"`
+	AEAD          string   `json:"aead,omitempty"`          // negotiated
+	AEADSupported []string `json:"aeadSupported,omitempty"` // accepted when offered alone
+	Cookies       int      `json:"cookies"`
+	CookieSize    int      `json:"cookieSize,omitempty"`
+	NTPServer     string   `json:"ntpServer,omitempty"` // server negotiation record
+	NTPPort       int      `json:"ntpPort,omitempty"`
+	Warning       string   `json:"warning,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
+// IPMIResult is what an IPMI BMC advertises in Get Channel Authentication
+// Capabilities (no session is opened).
+type IPMIResult struct {
+	Channel                int      `json:"channel"`
+	IPMI15                 bool     `json:"ipmi15"`
+	IPMI20                 bool     `json:"ipmi20"`
+	AuthTypes              []string `json:"authTypes,omitempty"` // IPMI 1.5: none, MD2, MD5, password, OEM
+	AnonymousLogin         bool     `json:"anonymousLogin,omitempty"`
+	NullUsers              bool     `json:"nullUsers,omitempty"`
+	NonNullUsers           bool     `json:"nonNullUsers,omitempty"`
+	UserAuthDisabled       bool     `json:"userAuthDisabled,omitempty"`
+	PerMessageAuthDisabled bool     `json:"perMessageAuthDisabled,omitempty"`
+	KGSet                  bool     `json:"kgSet,omitempty"` // BMC key (KG) is non-zero
+	OEMID                  int      `json:"oemId,omitempty"`
+	Vendor                 string   `json:"vendor,omitempty"`
 }

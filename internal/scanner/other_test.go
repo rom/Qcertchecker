@@ -236,3 +236,34 @@ func TestWireGuardQUICTargetsAndAssess(t *testing.T) {
 		}
 	}
 }
+
+func TestNTSIPMITargetsAndAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"nts://time.example", "ipmi://bmc.example", "time2.example:4460", "bmc2.example:623"}})
+	if err != nil || len(jobs) != 4 || jobs[0].Proto != "nts" || jobs[0].Port != 4460 || jobs[1].Proto != "ipmi" || jobs[1].Port != 623 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	s := model.ServiceResult{IPMI: &model.IPMIResult{IPMI15: true, IPMI20: true, AuthTypes: []string{"none", "MD5"}, AnonymousLogin: true, PerMessageAuthDisabled: true, Vendor: "Dell (iDRAC)", OEMID: 674}}
+	AssessIPMI(&s)
+	titles := findingTitles(s.Findings)
+	for _, w := range []string{"reachable", "RAKP", "cipher suite 0", "anonymous login", "'none'", "MD5", "per-message", "KG", "BMC vendor: Dell"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	if s.Grade == "A" || s.Grade == "A+" || s.Grade == "B" {
+		t.Errorf("ipmi grade %s", s.Grade)
+	}
+
+	n := model.ServiceResult{NTS: &model.NTSResult{AEAD: "AEAD_AES_128_GCM_SIV", AEADSupported: []string{"AEAD_AES_128_GCM_SIV"}, Cookies: 2}}
+	AssessNTSOnly(&n)
+	titles = findingTitles(n.Findings)
+	for _, w := range []string{"only 2 cookies", "Mandatory AEAD_AES_SIV_CMAC_256"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	tr := &model.TLSResult{Protocols: []model.ProtocolSupport{{Name: "TLS 1.2", Version: 0x0303, Supported: true}, {Name: "TLS 1.3", Version: 0x0304, Supported: true}}}
+	if !strings.Contains(findingTitles(ntsFindings(&model.NTSResult{AEAD: "x", Cookies: 8}, tr)), "NTS-KE accepts TLS 1.2") {
+		t.Error("TLS 1.2 on NTS-KE not flagged")
+	}
+}

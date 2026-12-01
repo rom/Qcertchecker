@@ -43,6 +43,9 @@ type Options struct {
 	// When false, the probe still runs if the server negotiates an HTTP
 	// ALPN protocol.
 	ProbeHTTP bool
+	// ALPN is offered in every ClientHello, for services that refuse
+	// clients without their protocol (e.g. "ntske/1" for NTS-KE).
+	ALPN []string
 	// NoHTTP disables the HTTP probe entirely (e.g. TLS tunnelled through
 	// OpenVPN's control channel).
 	NoHTTP bool
@@ -147,6 +150,9 @@ func (s *Scanner) probe(ctx context.Context, cfg helloConfig) (*serverResponse, 
 	defer c.Close()
 	if cfg.sni == "" {
 		cfg.sni = s.opts.SNI
+	}
+	if len(cfg.alpn) == 0 {
+		cfg.alpn = s.opts.ALPN
 	}
 	rec, err := buildClientHello(cfg)
 	if err != nil {
@@ -550,7 +556,11 @@ func (s *Scanner) features(ctx context.Context, res *model.TLSResult, supported 
 		}
 	}
 	// ALPN (encrypted in TLS 1.3, so use a real handshake per protocol).
-	for _, proto := range []string{"h2", "http/1.1"} {
+	protos := []string{"h2", "http/1.1"}
+	if len(s.opts.ALPN) > 0 {
+		protos = s.opts.ALPN
+	}
+	for _, proto := range protos {
 		if st, err := s.goTLSHandshake(ctx, []string{proto}); err == nil && st.NegotiatedProtocol == proto {
 			res.ALPN = append(res.ALPN, proto)
 		}
@@ -788,6 +798,9 @@ func (s *Scanner) goTLSHandshake(ctx context.Context, alpn []string) (tls.Connec
 		MinVersion:         tls.VersionTLS10,
 		CipherSuites:       suites,
 		NextProtos:         alpn,
+	}
+	if len(alpn) == 0 {
+		cfg.NextProtos = s.opts.ALPN
 	}
 	tc := tls.Client(c, cfg)
 	tc.SetDeadline(time.Now().Add(s.opts.Timeout))
