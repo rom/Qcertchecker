@@ -56,6 +56,7 @@ stdin; `#` starts a comment).
 | `--cache-list` | | print cached certificates and exclusions, then exit |
 | `--cache-exclude P` / `--cache-unexclude P` | | add or remove a persistent exclusion pattern (adding also drops matching entries); repeatable |
 | `--cache-drop P` / `--cache-clear` | | drop matching entries / all entries |
+| `--lang` | `auto` | report language: `en`, `sv`, or `auto` (from `LC_ALL` / `LC_MESSAGES` / `LANG`). Translates text, Markdown, HTML and PDF labels, enum values and finding titles. Finding details stay English; JSON and CSV are always English |
 | `--no-color` | | disable ANSI colours (`NO_COLOR` is also honoured) |
 | `-q`, `--quiet` / `-v`, `--verbose` | | no progress output / log every probe step |
 | `--web` | | start the GUI. Also: `--listen` (default `127.0.0.1:8089`), `--port` / `--web-port` (overrides the port), `--web-user`, `--web-pass` (or `QCERTCHECKER_WEB_PASS`); `--threads` and `--safe` set the GUI's defaults |
@@ -261,7 +262,8 @@ See `internal/model/model.go`.
 | `POST /api/cache/{drop,exclude,unexclude,clear}` | body `{pattern}` |
 | `GET /api/cache/pem?key=` | download a cached certificate |
 | `GET /api/history` | list of retained jobs |
-| `GET /api/download?id=&format=` | download a report |
+| `GET /api/download?id=&format=&lang=` | download a report. The language defaults to the job's, then to `Accept-Language` |
+| `GET /api/jobs/{id}?lang=sv` | job with finding titles translated (the scan and files requests also accept `lang`) |
 
 The GUI binds to localhost by default. If you expose it, set `--web-pass`:
 anyone who can reach it can make the host scan arbitrary targets.

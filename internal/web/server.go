@@ -20,6 +20,7 @@ import (
 	"github.com/rom/qcertchecker/internal/certcache"
 	"github.com/rom/qcertchecker/internal/certfile"
 	"github.com/rom/qcertchecker/internal/certinfo"
+	"github.com/rom/qcertchecker/internal/i18n"
 	"github.com/rom/qcertchecker/internal/model"
 	"github.com/rom/qcertchecker/internal/report"
 	"github.com/rom/qcertchecker/internal/scanner"
@@ -48,6 +49,7 @@ type job struct {
 	Result  *model.ScanResult
 	cancel  context.CancelFunc
 	summary string
+	lang    string
 }
 
 type jobView struct {
@@ -207,6 +209,7 @@ type scanRequest struct {
 	NoCache        bool     `json:"noCache"`
 	Disable        []string `json:"disable"`
 	Resolver       string   `json:"resolver"`
+	Lang           string   `json:"lang"`
 }
 
 // MaxConcurrency caps the parallel workers a GUI user may request.
@@ -284,6 +287,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j := s.newJob("scan")
+	j.lang = i18n.Normalize(req.Lang)
 	j.Total = len(jobs)
 	j.summary = summarizeTargets(req.Targets)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -347,10 +351,13 @@ func summarizeTargets(t string) string {
 	return strings.Join(f, ", ")
 }
 
-func (j *job) view(withLog bool) jobView {
+func (j *job) view(withLog bool, lang string) jobView {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	v := jobView{ID: j.ID, Kind: j.Kind, At: j.At, Status: j.Status, Done: j.Done, Total: j.Total, Error: j.Err, Result: j.Result}
+	if lang == "" {
+		lang = j.lang
+	}
+	v := jobView{ID: j.ID, Kind: j.Kind, At: j.At, Status: j.Status, Done: j.Done, Total: j.Total, Error: j.Err, Result: report.Localize(j.Result, lang)}
 	if withLog {
 		v.Log = append([]string(nil), j.Log...)
 	}
@@ -363,7 +370,7 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusNotFound, "no such job")
 		return
 	}
-	writeJSON(w, http.StatusOK, j.view(true))
+	writeJSON(w, http.StatusOK, j.view(true, r.URL.Query().Get("lang")))
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
@@ -426,11 +433,13 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	res.Finalize()
 	j := s.newJob("files")
+	lang := i18n.Normalize(r.FormValue("lang"))
+	j.lang = lang
 	j.mu.Lock()
 	j.Status, j.Result, j.Total, j.Done = "done", res, len(res.Files), len(res.Files)
 	j.summary = summarizeTargets(strings.Join(names, ","))
 	j.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"id": j.ID, "result": res})
+	writeJSON(w, http.StatusOK, map[string]any{"id": j.ID, "result": report.Localize(res, lang)})
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
@@ -497,10 +506,17 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusBadRequest, "format must be one of %s", strings.Join(report.Formats, ", "))
 		return
 	}
+	lang := r.URL.Query().Get("lang")
+	if lang == "" {
+		lang = j.lang
+	}
+	if lang == "" {
+		lang = i18n.FromAcceptLanguage(r.Header.Get("Accept-Language"))
+	}
 	ct, ext := report.ContentType(format)
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="qcertchecker-%s.%s"`, j.ID, ext))
-	report.Write(w, res, format, false)
+	report.WriteLang(w, res, format, false, lang)
 }
 
 type cacheEntryView struct {

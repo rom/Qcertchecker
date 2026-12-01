@@ -188,11 +188,23 @@ Upload them in the GUI or pass them with `-f` on the command line.
   its column headers, ascending or descending.
 - **Parallelism**: `-t/--threads` (or the GUI's "Parallel scans" field) sets
   how many endpoints are scanned at once.
+- **Languages**: English and **Swedish** (`--lang sv`; `auto` follows
+  `LC_ALL` / `LC_MESSAGES` / `LANG`). Report labels, enum values and
+  finding titles are translated; finding details stay in English. JSON and
+  CSV stay English for machine use. Adding a language means adding a
+  catalog (`internal/i18n`, plus the GUI catalog in `app.js`).
 - **Web GUI** with:
   - a scan form with live progress and a cancel button;
   - drag-and-drop file analysis and a paste box for PEM or SSH keys;
   - history, downloads in every format, a certificate cache manager and a
     reference page.
+  - **Clickable counter tiles**: click "TLS 1.3", "vulnerable", "expiring
+    soon", a grade, etc. to filter the results to the matching services;
+    click again to clear.
+  - **Colour themes**: System, Light, Dark, Spring, Autumn, Sky, Desert,
+    Green console, Amber console, High contrast.
+  - **Languages**: English and Swedish (Svenska), auto-detected from the
+    browser and switchable at any time.
   - Choose its port with `--port`.
 
 ## Install

@@ -199,3 +199,30 @@ func TestCacheEndpoints(t *testing.T) {
 		t.Fatal("unknown action accepted")
 	}
 }
+
+func TestDownloadSwedish(t *testing.T) {
+	ts := httptest.NewServer(NewServer().Handler())
+	defer ts.Close()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	mw.WriteField("pem", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test@host\n")
+	mw.WriteField("lang", "sv")
+	mw.Close()
+	resp, _ := http.Post(ts.URL+"/api/files", mw.FormDataContentType(), &body)
+	b, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(b), "Kvantsårbar nyckel") {
+		t.Fatalf("files result not localised: %s", b)
+	}
+	var out struct{ ID string }
+	json.Unmarshal(b, &out)
+	r, _ := http.Get(ts.URL + "/api/download?id=" + out.ID + "&format=txt&lang=sv")
+	txt, _ := io.ReadAll(r.Body)
+	if !strings.Contains(string(txt), "Publik nyckel") {
+		t.Fatalf("download not Swedish: %s", txt)
+	}
+	r, _ = http.Get(ts.URL + "/api/jobs/" + out.ID + "?lang=en")
+	j, _ := io.ReadAll(r.Body)
+	if !strings.Contains(string(j), "Quantum-vulnerable key") {
+		t.Fatal("?lang=en should return English titles")
+	}
+}
