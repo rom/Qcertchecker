@@ -190,8 +190,8 @@
             <summary>WireGuard (optional)</summary>
             <label for="wg-config">WireGuard client configuration</label>
             <textarea id="wg-config" class="secret" rows="7" autocomplete="off" spellcheck="false" autocapitalize="off" data-i18n-skip-attrs="placeholder" title="wg-quick client configuration used for an authenticated handshake probe" placeholder="[Interface]&#10;PrivateKey = …&#10;&#10;[Peer]&#10;PublicKey = …&#10;PresharedKey = …"></textarea>
-            <p class="hint">Paste a wg-quick client configuration (<code>[Interface]</code> <code>PrivateKey</code>, <code>[Peer]</code> <code>PublicKey</code>, optionally <code>PresharedKey</code>) to perform a real handshake. Without it a WireGuard port can only be reported as closed or open|filtered.</p>
-            <p class="hint">It contains the client's private key: it is sent to the server for this scan only and is never stored (not in the browser, the history or the cache). Best use a dedicated test peer.</p>
+            <p class="hint">Paste a wg-quick client configuration (<code>[Interface]</code> with PrivateKey, <code>[Peer]</code> with PublicKey and optionally PresharedKey) to perform a real handshake. Without it a WireGuard port can only be reported as closed or open|filtered.</p>
+            <p class="hint">It contains the client's private key: it is used for this scan only and never stored. Best use a dedicated test peer.</p>
           </details>
 
           <label class="check" for="no-cache">

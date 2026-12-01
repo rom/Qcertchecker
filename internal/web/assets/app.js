@@ -2095,7 +2095,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
