@@ -158,8 +158,11 @@
               <label class="check" for="check-radsec"><input id="check-radsec" type="checkbox" value="radsec" checked><span>RadSec</span></label>
               <label class="check" for="check-mongodb"><input id="check-mongodb" type="checkbox" value="mongodb" checked><span>MongoDB</span></label>
               <label class="check" for="check-redis"><input id="check-redis" type="checkbox" value="redis" checked><span>Redis / Valkey</span></label>
+              <label class="check" for="check-caa"><input id="check-caa" type="checkbox" value="caa" checked><span>CAA</span></label>
+              <label class="check" for="check-dane"><input id="check-dane" type="checkbox" value="dane" checked><span>DANE / TLSA</span></label>
             </div>
             <p class="hint">Disabled services are skipped (their ports report “disabled”).</p>
+            <p class="hint">CAA and TLSA records are looked up through the system resolver; use a DNSSEC-validating resolver so the DNSSEC status is meaningful.</p>
             <label class="check" for="quic-443">
               <input id="quic-443" type="checkbox" title="Probe UDP 443 next to every TLS target on TCP 443">
               <span>Also check QUIC / HTTP/3 on UDP 443</span>

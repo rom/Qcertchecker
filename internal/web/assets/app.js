@@ -1377,6 +1377,84 @@
       r.error ? el("p", { class: "error", text: _t("Redis error: {err}", { err: r.error }) }) : null);
   }
 
+  // ------------------------------------------------------------ CAA / DANE
+  const errOnly = (o) => !!o && !!o.error && !o.found && !isArr(o.records);
+  const daneMismatch = (d) => !!d && isArr(d.records) && !d.matched;
+  const MAIL_PORTS = new Set([25, 465, 587]);
+  function caaBox(c, key) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell(_t("CAA record found"), !!c.found, { good: true, bad: "warn" }));
+    g.appendChild(textCell(_t("Found at"), c.foundAt, "mono"));
+    g.appendChild(boolCell("DNSSEC", !!c.dnssec, { good: c.dnssec ? true : null, tip: _t("The resolver validated the answer (AD bit)") }));
+    g.appendChild(kvCellNode(_t("Issuer allowed"), c.authorized === true ? el("span", { class: "v-good", text: _t("yes") })
+      : c.authorized === false ? el("span", { class: "v-bad", text: _t("no") }) : el("span", { class: "v-unk", text: "—" }),
+    _t("Whether the CAA set allows the CA that issued the served certificate")));
+    const kv = kvList();
+    kv.add(_t("Issuing CA domains"), isArr(c.issuerDomains) ? chips(c.issuerDomains) : null, null, _t("CAA identifiers of the CA that issued the served certificate"));
+    const out = [g, kv];
+    if (!c.found) out.push(el("p", { class: "note v-warn", text: _t("No CAA record — any CA may issue.") }));
+    if (isArr(c.records)) {
+      out.push(dataTable({
+        key: key + ":caa", rows: c.records, cls: "caa-tbl",
+        cols: [
+          { h: _t("Tag"), get: (r) => r.tag },
+          { h: _t("Value"), get: (r) => r.value },
+          { h: _t("Critical"), type: "bool", get: (r) => !!r.critical },
+        ],
+        row: (r) => el("tr", null, td(r.tag || "", "mono nowrap"), td(r.value || "", "mono wrap-cell"),
+          td(r.critical ? el("span", { class: "tag tag-active", text: _t("critical"), title: _t("Issuer critical flag: a CA that does not understand this tag must not issue") }) : "", "nowrap")),
+      }));
+    }
+    if (c.error) out.push(el("p", { class: "error", text: _t("CAA error: {err}", { err: c.error }) }));
+    return sub(["CAA ", c.name ? el("span", { class: "cnt mono", text: c.name }) : null], null, out);
+  }
+  const TLSA_USAGE = { 0: "PKIX-TA", 1: "PKIX-EE", 2: "DANE-TA", 3: "DANE-EE" };
+  const TLSA_SEL = { 0: N_("full certificate"), 1: "SPKI" };
+  const TLSA_MATCH = { 0: N_("full data"), 1: "SHA-256", 2: "SHA-512" };
+  function daneBox(d, key, port) {
+    const recs = d.records || [];
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell("DNSSEC", !!d.dnssec, recs.length ? { good: true, tip: _t("TLSA records are only meaningful when DNSSEC-signed") } : { good: null }));
+    if (recs.length) g.appendChild(boolCell(_t("Matches the served chain"), !!d.matched, { good: true }));
+    const kv = kvList();
+    kv.add(_t("Name"), d.name, "mono wrap-any");
+    const out = [g, kv];
+    if (!recs.length) out.push(el("p", { class: "note v-warn", text: _t("No TLSA records.") }));
+    else {
+      if (!d.dnssec) out.push(el("p", { class: "note v-bad", text: _t("The TLSA records are not DNSSEC-validated, so clients ignore them.") }));
+      out.push(dataTable({
+        key: key + ":tlsa", rows: recs, cls: "tlsa-tbl",
+        cols: [
+          { h: _t("Usage"), type: "num", get: (r) => r.usage },
+          { h: _t("Selector"), type: "num", get: (r) => r.selector },
+          { h: _t("Matching type"), type: "num", get: (r) => r.matchingType },
+          { h: _t("Data") },
+          { h: _t("Matches"), type: "bool", get: (r) => !!r.matches },
+        ],
+        row: (r) => {
+          const data = String(r.data || "");
+          return el("tr", { class: r.matches ? null : "row-bad" },
+            td(r.usage + (TLSA_USAGE[r.usage] ? " " + TLSA_USAGE[r.usage] : ""), "nowrap"),
+            td(r.selector + (TLSA_SEL[r.selector] ? " " + _t(TLSA_SEL[r.selector]) : ""), "nowrap"),
+            td(r.matchingType + (TLSA_MATCH[r.matchingType] ? " " + _t(TLSA_MATCH[r.matchingType]) : ""), "nowrap"),
+            td(data.length > 24 ? data.slice(0, 24) + "…" : data, "mono", data),
+            td(el("span", { class: "vstat " + (r.matches ? "vs-ok" : "vs-bad"), text: r.matches ? _t("matches") : _t("no match") }), "nowrap"));
+        },
+      }));
+    }
+    if (d.error) out.push(el("p", { class: "error", text: _t("DANE error: {err}", { err: d.error }) }));
+    return sub("DANE / TLSA", null, out);
+  }
+  function caaDaneNodes(s, key) {
+    const out = [];
+    if (s.caa) out.push(errOnly(s.caa) ? el("p", { class: "note dim-err", text: _t("CAA lookup failed: {err}", { err: s.caa.error }) }) : caaBox(s.caa, key));
+    if (s.dane) {
+      if (errOnly(s.dane)) out.push(el("p", { class: "note dim-err", text: _t("TLSA lookup failed: {err}", { err: s.dane.error }) }));
+      else if (isArr(s.dane.records) || MAIL_PORTS.has(s.port)) out.push(daneBox(s.dane, key, s.port));
+    }
+    return out;
+  }
+
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
   function ikeBox(k, key) {
     const g = el("div", { class: "kv-grid" });
@@ -1638,6 +1716,10 @@
         ? el("span", { class: "vstat vs-ok", text: "PSK", title: _t("yes — post-quantum mitigation") })
         : el("span", { class: "vstat vs-warn", text: _t("no PSK"), title: _t("A preshared key is WireGuard's only protection against a future quantum computer") }));
     }
+    if (s.caa && s.caa.authorized === false) meta.push(el("span", { class: "vstat vs-bad", text: "CAA ✗", title: _t("The CAA records do not allow the CA that issued the certificate") }));
+    if (s.dane && isArr(s.dane.records)) meta.push(s.dane.matched
+      ? el("span", { class: "vstat vs-ok", text: "DANE", title: _t("A TLSA record matches the served chain") })
+      : el("span", { class: "vstat vs-bad", text: _t("DANE mismatch"), title: _t("No TLSA record matches the served chain") }));
     for (const [kind, x] of [["mongodb", s.mongodb], ["redis", s.redis]]) {
       if (!x) continue;
       if (kind === "redis" && x.server && x.server !== "Redis") meta.push(el("span", { class: "mono", text: x.server }));
@@ -1735,6 +1817,7 @@
       }
       if (s.tls) appendKids(body, tlsSection(s.tls, key));
       if (s.ssh) appendKids(body, sshSection(s.ssh, key));
+      appendKids(body, caaDaneNodes(s, key));
       d.appendChild(body);
     };
     if (d.open) build();
@@ -1886,6 +1969,17 @@
         const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
         const n = svcs.filter(pr).length;
         add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.caa)) {
+        const na = (s) => !!s.caa && s.caa.authorized === false, nc = (s) => !!s.caa && s.caa.found === false && !s.caa.error;
+        const n1 = svcs.filter(na).length, n2 = svcs.filter(nc).length;
+        add({ id: "caa-unauth", n: n1, label: N_("CAA not authorizing issuer"), tip: N_("Services whose certificate was issued by a CA the domain's CAA records do not allow"), cls: n1 ? "stat-bad" : "stat-good", svc: na });
+        add({ id: "caa-none", n: n2, label: N_("No CAA"), tip: N_("Host names without CAA records: any CA may issue certificates for them"), cls: n2 ? "stat-warn" : "stat-good", svc: nc });
+      }
+      if (svcs.some((s) => s.dane && isArr(s.dane.records))) {
+        const pr = (s) => daneMismatch(s.dane);
+        const n = svcs.filter(pr).length;
+        add({ id: "dane-mismatch", n, label: N_("DANE mismatch"), tip: N_("Services whose TLSA records do not match the served certificate chain"), cls: n ? "stat-bad" : "stat-good", svc: pr });
       }
       if (svcs.some((s) => s.mongodb || s.redis)) {
         const n1 = svcs.filter(dbNoAuth).length, n2 = svcs.filter(dbNoTls).length;
@@ -2407,7 +2501,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.mssqlradsec", "ref.mongoredis", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.mssqlradsec", "ref.mongoredis", "ref.caadane", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -2446,8 +2540,8 @@
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
     "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
-    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "check-mssql", "check-radsec", "check-mongodb", "check-redis", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis"];
+    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "check-mssql", "check-radsec", "check-mongodb", "check-redis", "check-caa", "check-dane", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "caa", "dane"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {
