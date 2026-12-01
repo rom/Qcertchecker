@@ -226,3 +226,31 @@ func TestDownloadSwedish(t *testing.T) {
 		t.Fatal("?lang=en should return English titles")
 	}
 }
+
+func TestEndpointLimit(t *testing.T) {
+	s := NewServer()
+	s.MaxTargets = 10
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	post := func(body string) (int, string) {
+		resp, err := http.Post(ts.URL+"/api/scan", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	code, body := post(`{"targets":"192.0.2.0/30","ports":"443,8443,993","lang":"sv"}`)
+	if code != 400 || !strings.Contains(body, "12 slutpunkter (4 värdar × 3 portar)") || !strings.Contains(body, "--max-endpoints 1000") {
+		t.Fatalf("%d %s", code, body)
+	}
+	code, body = post(`{"targets":"192.0.2.0/30","ports":"443,8443,993"}`)
+	if code != 400 || !strings.Contains(body, "12 endpoints (4 hosts × 3 ports), above the server limit of 10") {
+		t.Fatalf("%d %s", code, body)
+	}
+	s.MaxTargets = 0 // no limit
+	if code, body = post(`{"targets":"192.0.2.0/30","ports":"443,8443,993","timeoutSec":1}`); code != 202 {
+		t.Fatalf("unlimited: %d %s", code, body)
+	}
+}

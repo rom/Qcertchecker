@@ -66,7 +66,7 @@ stdin; `#` starts a comment).
 | `--lang` | `auto` | report language: `en`, `sv`, or `auto` (from `LC_ALL` / `LC_MESSAGES` / `LANG`). Translates text, Markdown, HTML and PDF labels, enum values and finding titles. Finding details stay English; JSON and CSV are always English |
 | `--no-color` | | disable ANSI colours (`NO_COLOR` is also honoured) |
 | `-q`, `--quiet` / `-v`, `--verbose` | | no progress output / log every probe step |
-| `--web` | | start the GUI. Also: `--listen` (default `127.0.0.1:8089`), `--port` / `--web-port` (overrides the port), `--web-user`, `--web-pass` (or `QCERTCHECKER_WEB_PASS`); `--threads` and `--safe` set the GUI's defaults |
+| `--web` | | start the GUI. Also: `--listen` (default `127.0.0.1:8089`), `--port` / `--web-port` (overrides the port), `--web-user`, `--web-pass` (or `QCERTCHECKER_WEB_PASS`), `--max-endpoints` (largest scan one GUI request may start, hosts × ports; default 1024, `0` = no limit); `--threads` and `--safe` set the GUI's defaults |
 | `--version` | | print the version |
 
 Exit codes: `0` success, `1` usage or runtime error, `2` `--fail-on`

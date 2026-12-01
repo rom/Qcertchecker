@@ -441,4 +441,6 @@ var svPatterns = [][2]string{
 	{`Certificate chain (\d+):`, "Certifikatkedja $1:"},
 	{`(SNMPv1|SNMPv2c) read access with community (.+)`, "Läsåtkomst via $1 med community $2"},
 	{`SNMPv3 engine ID discloses a (\S+) address`, "SNMPv3-motor-ID avslöjar en $1-adress"},
+	{`scan expands to (\d+) endpoints \((\d+) hosts × (\d+) ports\), above the server limit of (\d+)\. Use fewer ports \(e\.g\. 'common' instead of 'all'\) or a smaller range, or start the server with --max-endpoints (\d+) \(0 = no limit\)\.`,
+		"skanningen omfattar $1 slutpunkter ($2 värdar × $3 portar), över serverns gräns på $4. Använd färre portar (t.ex. 'common' i stället för 'all') eller ett mindre intervall, eller starta servern med --max-endpoints $5 (0 = ingen gräns)."},
 }

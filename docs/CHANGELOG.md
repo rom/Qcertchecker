@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- `--max-endpoints` sets the web GUI's per-scan endpoint limit (default 1024,
+  `0` = no limit). The error now shows hosts × ports and how to proceed.
 - **SNMP checks** (UDP 161, `snmp://`): SNMPv3 engine discovery (vendor,
   MAC/IP in the engine ID, boots, uptime) and SNMPv1/v2c community probes
   (`--snmp-communities`, default `public`).

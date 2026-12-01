@@ -60,6 +60,7 @@ type options struct {
 	failOn                         string
 	web                            bool
 	listen, webUser, webPass       string
+	maxEndpoints                   int
 	showVersion                    bool
 }
 
@@ -163,6 +164,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.IntVar(&o.port, "port", 0, "web GUI port (overrides the port of --listen)")
 	fs.IntVar(&o.port, "web-port", 0, "alias for --port")
 	str(&o.webUser, []string{"web-user"}, "", "web GUI basic-auth user")
+	fs.IntVar(&o.maxEndpoints, "max-endpoints", 1024, "web GUI: largest scan (hosts × ports) one request may start; 0 = no limit")
 	str(&o.webPass, []string{"web-pass"}, "", "web GUI basic-auth password (or env QCERTCHECKER_WEB_PASS)")
 	fs.BoolVar(&o.showVersion, "version", false, "print the version")
 
@@ -396,7 +398,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // "qcertchecker example.com -p 443" works like most CLIs.
 func reorder(args []string) []string {
 	var flags, pos []string
-	valueFlags := map[string]bool{"snmp-communities": true, "krb-realm": true, "krb-user": true, "lang": true, "disable": true, "enable": true, "resolver": true, "sig-expiry-warn": true, "sig-expiry-crit": true, "cache": true, "cache-exclude": true, "cache-unexclude": true, "cache-drop": true, "threads": true, "t": true, "port": true, "web-port": true, "expiry-warn": true, "expiry-crit": true, "sort": true, "ports": true, "p": true, "protocol": true, "starttls": true, "sni": true, "timeout": true,
+	valueFlags := map[string]bool{"max-endpoints": true, "snmp-communities": true, "krb-realm": true, "krb-user": true, "lang": true, "disable": true, "enable": true, "resolver": true, "sig-expiry-warn": true, "sig-expiry-crit": true, "cache": true, "cache-exclude": true, "cache-unexclude": true, "cache-drop": true, "threads": true, "t": true, "port": true, "web-port": true, "expiry-warn": true, "expiry-crit": true, "sort": true, "ports": true, "p": true, "protocol": true, "starttls": true, "sni": true, "timeout": true,
 		"concurrency": true, "c": true, "file": true, "f": true, "targets-file": true, "iL": true, "format": true, "out": true,
 		"o": true, "fail-on": true, "listen": true, "web-user": true, "web-pass": true}
 	for i := 0; i < len(args); i++ {
@@ -489,6 +491,11 @@ func isTerminal(w io.Writer) bool {
 
 func runWeb(o options, cache *certcache.Store, disabled []string, stderr io.Writer) int {
 	s := web.NewServer()
+	if o.maxEndpoints < 0 {
+		fmt.Fprintln(stderr, "--max-endpoints must be 0 (no limit) or positive")
+		return 2
+	}
+	s.MaxTargets = o.maxEndpoints
 	s.Cache = cache
 	s.ScanConfig.Disable = disabled
 	s.ScanConfig.Resolver = o.resolver
