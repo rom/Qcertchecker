@@ -34,6 +34,8 @@ type Options struct {
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	// SkipHostKeys disables per-algorithm host key retrieval.
 	SkipHostKeys bool
+	// ExpiryWarnDays / ExpiryCritDays: host-certificate expiry limits.
+	ExpiryWarnDays, ExpiryCritDays int
 }
 
 const (
@@ -390,7 +392,7 @@ func fetchHostKeys(ctx context.Context, addr string, ki *kexInit, res *model.SSH
 			continue
 		}
 		seen[string(blob)] = true
-		ci, err := certinfo.AnalyzeSSHPublicKey(blob, certinfo.Options{Now: opts.Now})
+		ci, err := certinfo.AnalyzeSSHPublicKey(blob, certinfo.Options{Now: opts.Now, ExpiryWarnDays: opts.ExpiryWarnDays, ExpiryCritDays: opts.ExpiryCritDays})
 		if err != nil {
 			res.HostKeyErrors = append(res.HostKeyErrors, alg+": "+err.Error())
 			continue

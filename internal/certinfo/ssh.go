@@ -242,12 +242,10 @@ func sshKeyFindings(ci *model.CertInfo, opts Options) []model.Finding {
 		f = append(f, model.Finding{Severity: sev, Category: "ssh", Title: title, Detail: detail})
 	}
 	if ci.Kind == "ssh-certificate" {
-		if ci.NotAfter != nil && opts.now().After(*ci.NotAfter) {
-			add(model.SevCritical, "SSH certificate expired", "Expired "+ci.NotAfter.Format(time.RFC3339)+".")
-		} else if ci.NotBefore != nil && opts.now().Before(*ci.NotBefore) {
-			add(model.SevHigh, "SSH certificate not yet valid", "")
-		} else if ci.NotAfter == nil {
+		if ci.NotAfter == nil {
 			add(model.SevLow, "SSH certificate never expires", "valid_before is 'forever'; prefer short-lived certificates.")
+		} else {
+			f = append(f, ExpiryFindings("SSH certificate", ci.NotBefore, ci.NotAfter, opts)...)
 		}
 		if len(ci.SSHPrincipals) == 0 {
 			add(model.SevMedium, "SSH certificate has no principals", "An empty principal list means the certificate is valid for ANY user/host.")

@@ -18,6 +18,7 @@ Flags may appear before or after targets.
 | `https://example.com/path` | port 443 (or the URL's port) |
 | `ssh://host`, `sftp://host` | SSH on 22 (or the URL's port) |
 | `smtp://host`, `smtps://`, `imaps://`, `pop3s://`, `ldaps://` | the scheme's default port |
+| `mx:example.com` | every MX host of the domain on port 25 (STARTTLS), plus an MTA-STS / TLS-RPT policy check |
 | `10.0.0.0/28`, `10.0.0.1-20`, `10.0.0.*`, `2001:db8::1-2001:db8::ff` | ranges |
 
 Use `--targets-file FILE` (or `-iL`) to read targets one per line (`-` reads
@@ -27,20 +28,29 @@ stdin; `#` starts a comment).
 
 | Flag | Default | Description |
 |---|---|---|
-| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, or `common` (21,22,25,110,143,389,443,465,587,636,853,989,990,993,995,1443,2222,3389,5222,5432,5671,6443,8443,9443) |
+| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports) or `tls` (every port in the service table, ~45) |
 | `--protocol` | `auto` | `auto`, `tls` or `ssh`. `auto` uses SSH on 22/2222, STARTTLS on its known ports, and otherwise reads the server greeting |
-| `--starttls` | `auto` | `auto` (by port: 21 ftp, 25/587 smtp, 110 pop3, 143 imap, 389 ldap, 5222 xmpp, 5432 postgres), `none`, or one of `smtp imap pop3 ftp xmpp ldap postgres` |
-| `--sni` | target host | TLS server name to send, useful when scanning by IP |
-| `--quick` | off | skip enumerating every suite: protocols, the preferred suite per protocol, TLS 1.3 groups and certificates only |
+| `--starttls` | `auto` | `auto` picks by port: 21 ftp, 25/587/2525 smtp, 110 pop3, 119 nntp, 143 imap, 389 ldap, 3306 mysql, 3389 rdp, 4190 sieve, 5222 xmpp, 5269 xmpp-server, 5432 postgres. Otherwise `none` or one dialect |
+| `--sni` | target host | TLS server name to send |
+| `--quick` | off | protocols, the preferred suite per protocol, TLS 1.3 groups and certificates only: no suite enumeration, client simulations or vulnerability probes |
+| `--safe` | off | skip the intrusive probes (Heartbleed, CCS injection, ROBOT); derived checks still run |
 | `--timeout` | `8s` | per-connection timeout |
-| `-c`, `--concurrency` | `8` | endpoints scanned in parallel (the probes against one endpoint run sequentially) |
+| `-t`, `--threads`, `-c`, `--concurrency` | `8` | endpoints scanned in parallel (1–1024; the probes against one endpoint run sequentially) |
+| `--expiry-warn` | `30` | soft limit in days: a certificate expiring sooner gets a **medium** `expiry` finding |
+| `--expiry-crit` | `7` | hard limit in days: **high** finding (must be ≤ `--expiry-warn`). Expired is always **critical** |
+| `--sort`, `--desc` | target order | order services by `host`, `port`, `protocol`, `grade`, `tls`, `expiry` or `severity` |
 | `-f`, `--file` | | file to analyse; repeatable; `-` reads stdin |
 | `--format` | `text` | `text`, `json`, `csv`, `md`, `html` or `pdf` |
 | `-o`, `--out` | stdout | output file; the format is inferred from the extension |
-| `--fail-on` | | exit with status 2 if any finding is at least this severe |
+| `--fail-on` | | exit with status 2 if any finding is at least this severe (a `change` finding of the certificate cache counts too, so `--fail-on medium` alerts on identity changes) |
+| `--cache FILE` | `~/.cache/qcertchecker/certcache.json` | certificate cache location |
+| `--no-cache` | | neither read nor update the cache |
+| `--cache-list` | | print cached certificates and exclusions, then exit |
+| `--cache-exclude P` / `--cache-unexclude P` | | add or remove a persistent exclusion pattern (adding also drops matching entries); repeatable |
+| `--cache-drop P` / `--cache-clear` | | drop matching entries / all entries |
 | `--no-color` | | disable ANSI colours (`NO_COLOR` is also honoured) |
 | `-q`, `--quiet` / `-v`, `--verbose` | | no progress output / log every probe step |
-| `--web` | | start the GUI; `--listen` (default `127.0.0.1:8089`), `--web-user`, `--web-pass` (or `QCERTCHECKER_WEB_PASS`) |
+| `--web` | | start the GUI. Also: `--listen` (default `127.0.0.1:8089`), `--port` / `--web-port` (overrides the port), `--web-user`, `--web-pass` (or `QCERTCHECKER_WEB_PASS`); `--threads` and `--safe` set the GUI's defaults |
 | `--version` | | print the version |
 
 Exit codes: `0` success, `1` usage or runtime error, `2` `--fail-on`
@@ -69,14 +79,43 @@ The quantum column reads `post-quantum`, `pq-hybrid` or `quantum-vulnerable`.
 
 **Grades**
 
-| Grade | Worst finding |
+The grade is computed in three steps.
+
+1. **From the worst finding** (ignoring trust problems):
+
+   | Worst finding | Grade |
+   |---|---|
+   | critical | F |
+   | high | C |
+   | medium | B |
+   | low (other than "no PQ key exchange") | A- |
+   | none | A |
+
+2. **Grade caps** can lower it further. They follow the SSL Labs rating guide 2009r (see REFERENCES.md):
+
+   | Cap | Causes |
+   |---|---|
+   | F | SSLv2; insecure renegotiation; Heartbleed, CCS injection or ROBOT; export suites; RC4 only; DH < 1024 bits |
+   | C | SSLv3; no TLS 1.2; TLS compression; RC4 or 64-bit block ciphers with TLS ≥ 1.1 |
+   | B | TLS 1.0/1.1; no forward secrecy; no AEAD suites; DH < 2048 bits; incomplete chain |
+   | A- | no TLS 1.3; HSTS missing or max-age < 180 days |
+
+   Every cap that applies is listed under "Grade limited by".
+3. **A+** is given to an A service that supports post-quantum key exchange and, for HTTPS, sends HSTS with max-age ≥ 180 days.
+
+Then **T** (untrusted or self-signed chain) or **M** (hostname mismatch) replaces the grade. The grade the service would otherwise get is shown as "X if trusted".
+
+Certificate-cache `change` findings never affect the grade.
+
+**Vulnerability statuses**
+
+| Status | Meaning |
 |---|---|
-| F | critical |
-| C | high |
-| B | medium |
-| A- | low (other than "no PQ key exchange") |
-| A | none |
-| A+ | none, and post-quantum key exchange is supported |
+| vulnerable / not vulnerable | the verdict |
+| inconclusive | the server's reactions were ambiguous |
+| not tested | safe mode, or no reliable test (Ticketbleed) |
+
+"Method" is *probed* (an active test) or *derived* (from the protocol and cipher scan).
 
 **Quantum readiness**
 
@@ -86,17 +125,50 @@ The quantum column reads `post-quantum`, `pq-hybrid` or `quantum-vulnerable`.
 - *Authentication* is post-quantum only when every served leaf certificate
   or host key uses ML-DSA, SLH-DSA, a composite, or an alternative-key
   hybrid.
+- Following the CIRG statement of 30 Nov 2026 (see REFERENCES.md), info
+  findings recommend the highest security level (ML-KEM-1024 hybrids,
+  ML-DSA-87 / SLH-DSA-256) and hybrids over pure lattice schemes. A low
+  finding flags pure ML-KEM without a classical hybrid.
+
+## Certificate cache
+
+Every served certificate chain (one entry per key type per `host:port`),
+SSH host key or certificate, and analysed file item is cached. Its next
+observation is then compared with the cached copy:
+
+| Status | Finding |
+|---|---|
+| new | info "seen for the first time" |
+| unchanged | ok |
+| renewed | info: same subject, issuer, names and key type, later expiry |
+| changed | low when only content changed (key rotation, serial, signature algorithm, served chain); **medium** when the identity changed (subject, issuer, names removed, key type, SSH principals) |
+| excluded | the certificate matches an exclusion pattern and is not cached |
+
+**Patterns** are case-insensitive globs (`*`, `?`). A pattern is tried
+against:
+- the cache key (`host:port#tls:EC`);
+- the location (`host:port`, the host, or the file name);
+- the subject or its CN;
+- any SAN;
+- a SHA-256 fingerprint prefix of at least 8 hex digits.
+
+To restrict a pattern to one field, prefix it with `cn=`, `san=`, `fp=`,
+`host=` or `key=`. Exclusions are stored in the cache file, so the CLI and
+the GUI share them.
 
 ## JSON
 
 `--format json` emits a `ScanResult`:
 
 ```
-{ tool, version, started, finished, targets[],
-  services[]: { host, ip, port, protocol, error, grade, duration,
+{ tool, version, started, finished, targets[], stats{…counters…}, mail[]{domain, mx[], mtaSts…, tlsRpt, findings[]},
+  services[]: { host, ip, port, service, protocol, tlsVersion, error, grade, gradeIfTrusted, gradeCaps[],
+                certExpiry, certDaysLeft, duration,
                 quantum: { keyExchange, authentication, pqAlgorithms[], verdict },
                 findings[]: { severity, category, title, detail },
                 tls: { protocols[], cipherSuites[], serverCipherOrder{}, groups[], signatureSchemes[],
+                       vulnerabilities[]{id,name,cve,status,severity,active,detail},
+                       simulations[]{client,protocol,cipher,group,quantum,error}, http{status,hsts,hstsMaxAge,…},
                        alpn[], secureRenegotiation, compression, fallbackScsv, extendedMasterSecret,
                        sessionTicket, heartbeat, ocspStapled, chains[][], chainTrusted, chainError, hostnameMatch },
                 ssh: { banner, software, protoVersion, kexAlgorithms[], hostKeyAlgorithms[], ciphers[], macs[],
@@ -108,16 +180,20 @@ Certificates, keys and SSH keys share one `CertInfo` shape (`kind`,
 `subject`, `issuer`, `sans`, `notBefore`, `notAfter`, `daysLeft`,
 `keyAlgorithm`, `keyFamily`, `keyBits`, `curve`, `securityBits`,
 `keyQuantum`, `signatureAlgorithm`, `sigQuantum`, the fingerprints, the
-`ssh*` fields, `pem` and `findings`). See `internal/model/model.go`.
+`ssh*` fields, `pem`, `findings` and `change` from the certificate cache).
+See `internal/model/model.go`.
 
 ## Web API
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/scan` | start a scan. Body: `{targets, ports, protocol, starttls, sni, mode: "full" or "quick", timeoutSec}`. Returns `{id}` |
+| `POST /api/scan` | start a scan. Body: `{targets, ports, protocol, starttls, sni, mode: "full" or "quick", timeoutSec, concurrency (1–256), expiryWarnDays, expiryCritDays, safe, noCache}`. Returns `{id}` |
 | `GET /api/jobs/{id}` | `{status, done, total, log[], result}` |
 | `POST /api/jobs/{id}/cancel` | cancel a running scan |
-| `POST /api/files` | multipart upload: `files` parts and/or a `pem` text field. Returns `{id, result}` |
+| `POST /api/files` | multipart upload: `files` parts and/or a `pem` text field; optional `expiryWarnDays`, `expiryCritDays`, `noCache`. Returns `{id, result}` |
+| `GET /api/cache` | cached certificates, exclusions and the cache path |
+| `POST /api/cache/{drop,exclude,unexclude,clear}` | body `{pattern}` |
+| `GET /api/cache/pem?key=` | download a cached certificate |
 | `GET /api/history` | list of retained jobs |
 | `GET /api/download?id=&format=` | download a report |
 
@@ -134,5 +210,14 @@ anyone who can reach it can make the host scan arbitrary targets.
   but its host keys are not retrieved.
 - PKCS#12 contents are not decrypted (no password support). Extract them
   with `openssl pkcs12 -nokeys`.
-- Heartbleed, ROBOT and other active vulnerability tests are deliberately
-  not performed.
+- Not implemented:
+  - Ticketbleed;
+  - the CBC padding-oracle family (Zombie/Sleeping POODLE, GOLDENDOODLE,
+    CVE-2016-2107);
+  - client-initiated renegotiation;
+  - DANE/TLSA;
+  - CAA;
+  - OCSP/CRL revocation fetching.
+- Client simulations use each client's protocol versions, cipher order and
+  groups with generic extensions. They approximate what the client would
+  negotiate, not a byte-exact replay of its ClientHello.

@@ -31,12 +31,17 @@ type Config struct {
 	// Protocol forces "tls" or "ssh"; "" or "auto" detects.
 	Protocol string
 	// StartTLS forces a dialect, "none" disables, "" / "auto" infers from port.
-	StartTLS    string
-	SNI         string
-	Quick       bool
-	Timeout     time.Duration
-	Concurrency int
-	MaxHosts    int
+	StartTLS string
+	SNI      string
+	Quick    bool
+	// Safe skips intrusive vulnerability probes (Heartbleed, CCS, ROBOT).
+	Safe bool
+	// ExpiryWarnDays / ExpiryCritDays are the soft and hard certificate
+	// expiry limits (defaults 30 and 7 days).
+	ExpiryWarnDays, ExpiryCritDays int
+	Timeout                        time.Duration
+	Concurrency                    int
+	MaxHosts                       int
 	// Now overrides the clock for certificate checks (tests).
 	Now time.Time
 	// Dial overrides the network dialer (tests).
@@ -67,6 +72,8 @@ func Plan(cfg Config) ([]Job, error) {
 		defPorts = portspec.DefaultPorts
 	case "common":
 		defPorts = portspec.CommonPorts
+	case "tls", "all":
+		defPorts = portspec.TLSPorts()
 	default:
 		p, err := portspec.Parse(cfg.Ports)
 		if err != nil {
@@ -78,6 +85,20 @@ func Plan(cfg Config) ([]Job, error) {
 	seen := map[string]bool{}
 	for _, raw := range cfg.Targets {
 		for _, spec := range splitTargets(raw) {
+			if dom, ok := mxDomain(spec); ok {
+				mxs, err := lookupMX(dom)
+				if err != nil {
+					return nil, fmt.Errorf("target %q: %w", spec, err)
+				}
+				for _, mx := range mxs {
+					k := mx + "|25"
+					if !seen[k] {
+						seen[k] = true
+						jobs = append(jobs, Job{Input: spec, Host: mx, Port: 25, Proto: "tls"})
+					}
+				}
+				continue
+			}
 			host, ports, proto, err := parseHostPort(spec)
 			if err != nil {
 				return nil, err
@@ -207,6 +228,20 @@ func Run(ctx context.Context, cfg Config, prog Progress) (*model.ScanResult, err
 	if prog.OnStart != nil {
 		prog.OnStart(len(jobs))
 	}
+	var mailWG sync.WaitGroup
+	for _, raw := range cfg.Targets {
+		for _, spec := range splitTargets(raw) {
+			if dom, ok := mxDomain(spec); ok {
+				i := len(res.Mail)
+				res.Mail = append(res.Mail, model.MailPolicy{Domain: dom})
+				mailWG.Add(1)
+				go func() {
+					defer mailWG.Done()
+					res.Mail[i] = CheckMailPolicy(ctx, dom, cfg.Timeout)
+				}()
+			}
+		}
+	}
 	out := make([]model.ServiceResult, len(jobs))
 	sem := make(chan struct{}, cfg.Concurrency)
 	var wg sync.WaitGroup
@@ -228,15 +263,17 @@ func Run(ctx context.Context, cfg Config, prog Progress) (*model.ScanResult, err
 		}(i, j)
 	}
 	wg.Wait()
+	mailWG.Wait()
 	res.Services = out
 	res.Finished = time.Now().UTC()
+	res.Finalize()
 	return res, ctx.Err()
 }
 
 // ScanOne scans a single endpoint.
 func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model.ServiceResult) {
 	start := time.Now()
-	r = model.ServiceResult{Target: j.Input, Host: j.Host, Port: j.Port, Started: start.UTC()}
+	r = model.ServiceResult{Target: j.Input, Host: j.Host, Port: j.Port, Started: start.UTC(), Service: portspec.Service[j.Port]}
 	hp := net.JoinHostPort(j.Host, strconv.Itoa(j.Port))
 	log := func(s string) {
 		if logf != nil {
@@ -299,7 +336,8 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 	if proto == "ssh" {
 		r.Protocol = "ssh"
 		log("SSH scan")
-		res, err := sshscan.Scan(ctx, dialHost, j.Port, sshscan.Options{Timeout: cfg.Timeout, Now: cfg.Now, Log: log, Dial: cfg.Dial})
+		res, err := sshscan.Scan(ctx, dialHost, j.Port, sshscan.Options{Timeout: cfg.Timeout, Now: cfg.Now, Log: log, Dial: cfg.Dial,
+			ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays})
 		r.SSH = res
 		if err != nil {
 			r.Error = err.Error()
@@ -322,7 +360,10 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 	} else {
 		log("TLS scan")
 	}
-	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: cfg.SNI, StartTLS: starttls, Timeout: cfg.Timeout, Quick: cfg.Quick, Now: cfg.Now, Log: log, Dial: cfg.Dial})
+	httpsPort := strings.Contains(portspec.Service[j.Port], "https") || j.Port == 443
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: cfg.SNI, StartTLS: starttls, Timeout: cfg.Timeout, Quick: cfg.Quick,
+		Safe: cfg.Safe, ProbeHTTP: httpsPort, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays,
+		Now: cfg.Now, Log: log, Dial: cfg.Dial})
 	res, err := sc.Scan(ctx)
 	if err != nil {
 		r.Error = err.Error()

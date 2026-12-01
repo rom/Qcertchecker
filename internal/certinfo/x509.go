@@ -36,6 +36,60 @@ type Options struct {
 	ServedLeaf bool
 	// IncludePEM embeds the PEM encoding in the result.
 	IncludePEM bool
+	// ExpiryWarnDays is the soft limit: certificates expiring within this
+	// many days get a medium "expiry" finding (default 30).
+	ExpiryWarnDays int
+	// ExpiryCritDays is the hard limit: certificates expiring within this
+	// many days get a high finding (default 7). Expired is always critical.
+	ExpiryCritDays int
+}
+
+// Default expiry limits.
+const (
+	DefaultExpiryWarnDays = 30
+	DefaultExpiryCritDays = 7
+)
+
+func (o Options) expiryLimits() (warn, crit int) {
+	warn, crit = o.ExpiryWarnDays, o.ExpiryCritDays
+	if warn <= 0 {
+		warn = DefaultExpiryWarnDays
+	}
+	if crit <= 0 {
+		crit = DefaultExpiryCritDays
+	}
+	if crit > warn {
+		crit = warn
+	}
+	return
+}
+
+// ExpiryFindings is the separate certificate-expiry check: expired
+// (critical), not yet valid (high), within the hard limit (high), within the
+// soft limit (medium), otherwise an "ok" line stating the remaining days.
+// what names the object ("Certificate", "SSH certificate", "CRL").
+func ExpiryFindings(what string, notBefore, notAfter *time.Time, opts Options) []model.Finding {
+	if notAfter == nil {
+		return nil
+	}
+	now := opts.now()
+	warn, crit := opts.expiryLimits()
+	days := int(notAfter.Sub(now).Hours() / 24)
+	f := func(sev model.Severity, title, detail string) []model.Finding {
+		return []model.Finding{{Severity: sev, Category: "expiry", Title: title, Detail: detail}}
+	}
+	date := notAfter.UTC().Format("2006-01-02")
+	switch {
+	case now.After(*notAfter):
+		return f(model.SevCritical, what+" expired", fmt.Sprintf("Expired on %s (%d days ago).", date, int(now.Sub(*notAfter).Hours()/24)))
+	case notBefore != nil && now.Before(*notBefore):
+		return f(model.SevHigh, what+" not yet valid", "Valid from "+notBefore.UTC().Format(time.RFC3339)+".")
+	case days < crit:
+		return f(model.SevHigh, fmt.Sprintf("%s expires within %d days (hard limit)", what, crit), fmt.Sprintf("%d days left, expires %s.", days, date))
+	case days < warn:
+		return f(model.SevMedium, fmt.Sprintf("%s expires within %d days (soft limit)", what, warn), fmt.Sprintf("%d days left, expires %s.", days, date))
+	}
+	return f(model.SevOK, fmt.Sprintf("%s valid for %d more days", what, days), "Expires "+date+".")
 }
 
 func (o Options) now() time.Time {
@@ -412,19 +466,10 @@ func certFindings(c *x509.Certificate, ci *model.CertInfo, opts Options) []model
 	add := func(sev model.Severity, title, detail string) {
 		f = append(f, model.Finding{Severity: sev, Category: "certificate", Title: title, Detail: detail})
 	}
-	now := opts.now()
 	isRoot := ci.SelfSigned && ci.IsCA
 
-	switch {
-	case now.After(c.NotAfter):
-		add(model.SevCritical, "Certificate expired", fmt.Sprintf("Expired on %s (%d days ago).", c.NotAfter.UTC().Format("2006-01-02"), -*ci.DaysLeft))
-	case now.Before(c.NotBefore):
-		add(model.SevHigh, "Certificate not yet valid", "Valid from "+c.NotBefore.UTC().Format(time.RFC3339)+".")
-	case *ci.DaysLeft < 7:
-		add(model.SevHigh, "Certificate expires within 7 days", fmt.Sprintf("%d days left.", *ci.DaysLeft))
-	case *ci.DaysLeft < 30:
-		add(model.SevMedium, "Certificate expires within 30 days", fmt.Sprintf("%d days left.", *ci.DaysLeft))
-	}
+	nb0, na0 := c.NotBefore, c.NotAfter
+	f = append(f, ExpiryFindings("Certificate", &nb0, &na0, opts)...)
 
 	f = append(f, keyFindings(ci)...)
 
@@ -455,7 +500,7 @@ func certFindings(c *x509.Certificate, ci *model.CertInfo, opts Options) []model
 	}
 
 	if ci.SelfSigned && (!c.IsCA || opts.ServedLeaf) {
-		add(model.SevMedium, "Self-signed certificate", "Not issued by a CA; clients cannot validate it without pinning or manual trust.")
+		f = append(f, model.Finding{Severity: model.SevMedium, Category: "trust", Title: "Self-signed certificate", Detail: "Not issued by a CA; clients cannot validate it without pinning or manual trust."})
 	} else if isRoot {
 		add(model.SevInfo, "Self-signed CA (root) certificate", "")
 	}
@@ -468,10 +513,18 @@ func certFindings(c *x509.Certificate, ci *model.CertInfo, opts Options) []model
 			}
 			add(sev, "No subjectAltName", "Modern clients ignore the CN and match only subjectAltName entries.")
 		}
+		var wild []string
 		for _, d := range c.DNSNames {
-			if strings.HasPrefix(d, "*.") {
-				add(model.SevInfo, "Wildcard certificate", "Covers "+d+"; a compromise affects every matching host.")
-				break
+			if strings.Contains(d, "*") {
+				wild = append(wild, d)
+			}
+		}
+		if len(wild) > 0 {
+			add(model.SevLow, "Wildcard certificate", "Covers "+strings.Join(wild, ", ")+". The private key is typically shared by many servers, so one compromise exposes every matching host; a wildcard also enables cross-service attacks (e.g. ALPACA). Prefer per-host certificates where practical.")
+			for _, d := range wild {
+				if !strings.HasPrefix(d, "*.") || strings.Count(d, "*") > 1 || strings.Count(d, ".") < 2 {
+					add(model.SevMedium, "Malformed or overly broad wildcard "+d, "Wildcards must be the whole left-most label and cover at least a registrable domain (e.g. *.example.com).")
+				}
 			}
 		}
 		if opts.ServedLeaf {
@@ -494,7 +547,7 @@ func certFindings(c *x509.Certificate, ci *model.CertInfo, opts Options) []model
 
 	if opts.Hostname != "" {
 		if err := c.VerifyHostname(opts.Hostname); err != nil {
-			add(model.SevHigh, "Hostname mismatch", fmt.Sprintf("Certificate is not valid for %q: names are %s.", opts.Hostname, strings.Join(ci.SANs, ", ")))
+			f = append(f, model.Finding{Severity: model.SevHigh, Category: "trust", Title: "Hostname mismatch", Detail: fmt.Sprintf("Certificate is not valid for %q: names are %s.", opts.Hostname, strings.Join(ci.SANs, ", "))})
 		}
 	}
 	return f
@@ -545,6 +598,16 @@ func keyFindings(ci *model.CertInfo) []model.Finding {
 		add(model.SevInfo, "Quantum-vulnerable key ("+ci.KeyAlgorithm+")", "Shor's algorithm on a cryptographically relevant quantum computer would break this key; plan migration to ML-DSA / ML-KEM (or hybrids).")
 	case model.QuantumSafe:
 		add(model.SevOK, "Post-quantum key ("+ci.KeyAlgorithm+")", "")
+		if strings.Contains(ci.KeyAlgorithm, "ML-DSA-44") || strings.Contains(ci.KeyAlgorithm, "ML-DSA-65") ||
+			strings.Contains(ci.KeyAlgorithm, "ML-KEM-512") || strings.Contains(ci.KeyAlgorithm, "ML-KEM-768") ||
+			strings.Contains(ci.KeyAlgorithm, "128") {
+			add(model.SevInfo, "Consider the highest post-quantum security level",
+				"The Cryptography Incident Review Group (statement of 30 Nov 2026) recommends choosing the highest security level an application can support (ML-DSA-87, ML-KEM-1024, SLH-DSA-256) after a new — asymptotic, not practical — quantum attack on module lattices.")
+		}
+		if strings.HasPrefix(ci.KeyAlgorithm, "ML-") || strings.Contains(ci.KeyAlgorithm, "Dilithium") || strings.Contains(ci.KeyAlgorithm, "Falcon") {
+			add(model.SevInfo, "Pure lattice-based key without a classical or hash-based hybrid",
+				"CIRG encourages hybrids that combine schemes based on different mathematical foundations (e.g. composite ML-DSA + ECDSA/EdDSA, or hash-based SLH-DSA).")
+		}
 	case model.QuantumHybrid:
 		add(model.SevOK, "Hybrid/composite post-quantum key ("+ci.KeyAlgorithm+")", "")
 	}
@@ -604,9 +667,7 @@ func AnalyzeRawCertificate(der []byte, opts Options) (model.CertInfo, error) {
 	ci.Findings = append(ci.Findings, model.Finding{Severity: model.SevInfo, Category: "certificate",
 		Title: "Partially parsed certificate", Detail: "Go's X.509 parser rejected it (" + err.Error() + "); algorithm details were extracted directly from the ASN.1."})
 	ci.Findings = append(ci.Findings, keyFindings(&ci)...)
-	if ci.NotAfter != nil && opts.now().After(*ci.NotAfter) {
-		ci.Findings = append(ci.Findings, model.Finding{Severity: model.SevCritical, Category: "certificate", Title: "Certificate expired"})
-	}
+	ci.Findings = append(ci.Findings, ExpiryFindings("Certificate", ci.NotBefore, ci.NotAfter, opts)...)
 	model.SortFindings(ci.Findings)
 	if opts.IncludePEM {
 		ci.PEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
@@ -671,7 +732,7 @@ func AnalyzeCRL(der []byte, opts Options) (model.CertInfo, error) {
 		d := int(nu.Sub(opts.now()).Hours() / 24)
 		ci.DaysLeft = &d
 		if opts.now().After(nu) {
-			ci.Findings = append(ci.Findings, model.Finding{Severity: model.SevHigh, Category: "certificate", Title: "CRL is stale", Detail: "nextUpdate " + nu.Format(time.RFC3339) + " has passed."})
+			ci.Findings = append(ci.Findings, model.Finding{Severity: model.SevHigh, Category: "expiry", Title: "CRL is stale", Detail: "nextUpdate " + nu.Format(time.RFC3339) + " has passed."})
 		}
 	}
 	analyzeSignature(&ci, der, crl.SignatureAlgorithm)

@@ -1,0 +1,92 @@
+# References
+
+The standards, research and tools that qcertchecker's checks, ratings and
+recommendations are based on. Each entry notes what it is used for. Tool
+documentation (SSL Labs, ssl.org, CheckTLS) shaped *which* checks exist and
+how they are presented. Normative behaviour comes from the RFCs and NIST
+documents.
+
+## Comparable tools (inspiration, not normative)
+
+| Tool | What it offers | What qcertchecker took from it |
+|---|---|---|
+| [Qualys SSL Labs — SSL Server Test](https://www.ssllabs.com/ssltest/) | Deep analysis of a public HTTPS server: protocols, cipher suites, handshake simulation, protocol details and vulnerabilities, HSTS. | Client handshake simulations; the vulnerability table; HSTS as an A+ condition; T and M grades. |
+| [SSL Labs — SSL Server Rating Guide](https://github.com/ssllabs/research/wiki/SSL-Server-Rating-Guide) (version 2009r, 16 May 2025; the guide notes it is not fully up to date) | Category weights, zero-score certificate issues, grade caps (F/C/B/A-), T (untrusted) and M (name mismatch) grades, A+ requirements. | Grade caps in `internal/scanner/grading.go` (simplified): F for SSLv2, insecure renegotiation, Heartbleed / CCS injection / ROBOT, export suites, RC4-only, DH < 1024 bits; C for SSLv3/POODLE, no TLS 1.2, compression, RC4 or 64-bit ciphers with TLS ≥ 1.1; B for TLS 1.0/1.1, no forward secrecy, no AEAD, DH < 2048 bits, incomplete chain; A- for no TLS 1.3 or missing/short HSTS; A+ needs HSTS ≥ 180 days (here also PQ key exchange). |
+| [ssl.org SSL Checker](https://www.ssl.org/) | Public-host checker: certificate details, expiry, TLS protocols, ciphers, vulnerabilities (BEAST, POODLE, Heartbeat, Ticketbleed, ROBOT…), server headers incl. HSTS. | Confirms the baseline check set; days-to-expiry; server headers. |
+| [CheckTLS](https://www.checktls.com/) and its [Receiver Test](https://www.checktls.com/testreceiver.html) (commercial) | E-mail TLS: per-MX connect → EHLO → STARTTLS → TLS → certificate (hostname, chain, not self-signed); optional MTA-STS, DANE, DNSSEC, revocation; a TLS-version based "Confidence Factor". | `mx:domain` targets: MX lookup, STARTTLS on port 25 with full TLS/certificate analysis, MTA-STS and TLS-RPT checks. DANE is not implemented (needs DNSSEC-validated TLSA lookups). |
+| [testssl.sh](https://testssl.sh/), [SSLyze](https://github.com/nabla-c0d3/sslyze), [ssh-audit](https://github.com/jtesta/ssh-audit) | Open-source TLS and SSH scanners. | General approach: raw ClientHellos to enumerate suites, safe Heartbleed/CCS detection, SSH algorithm ratings. |
+
+## Post-quantum cryptography
+
+- **Cryptography Incident Review Group (CIRG), "Initial Assessment of Anthropic's Findings on Lattice Cryptography"**, statement 1, 30 November 2026 — <https://cirg.org/statements/1/>.
+  - Finding: a quantum, quasi-polynomial-time algorithm for some module-lattice problems (some Ring-/Module-LWE versions).
+  - Against ML-KEM and ML-DSA it needs "vastly more computation than the best previously known attacks", which the statement calls "galactic". No classical improvement and no improvement on unstructured lattices.
+  - Recommendations:
+    - continue the PQ transition;
+    - "choose the highest security level each application can support";
+    - "hybrids that combine schemes based on different mathematical foundations";
+    - crypto-agility.
+  - **How qcertchecker uses it:**
+    - an info finding when a service offers ML-KEM-768 hybrids but no ML-KEM-1024 hybrid;
+    - a low finding for pure ML-KEM without a classical hybrid;
+    - info findings recommending ML-DSA-87 / SLH-DSA / composite signatures for lower-level lattice certificates;
+    - for SSH, a note when `mlkem1024nistp384-sha384` is missing.
+  - The quantum verdicts are unchanged: ML-KEM / ML-DSA still count as post-quantum.
+- **anthropics/formal-math — `lattices/`** — <https://github.com/anthropics/formal-math/tree/main/lattices>. The research papers and Lean 4 formalisation behind the CIRG statement. Its README states the results are asymptotic and "not practical for the parameter sets of ML-KEM and ML-DSA". This is background only; it does not drive any check.
+- **FIPS 203** (ML-KEM), **FIPS 204** (ML-DSA), **FIPS 205** (SLH-DSA), NIST, August 2024: algorithm names, security categories and OIDs (`2.16.840.1.101.3.4.3.17–31`, `…4.4.1–3`).
+- **IANA TLS Supported Groups registry** — <https://www.iana.org/assignments/tls-parameters/>: code points for X25519MLKEM768 (4588), SecP256r1MLKEM768 (4587), SecP384r1MLKEM1024 (4589), MLKEM512/768/1024 (512–514) and the obsolete Kyber drafts. The registry lists the hybrids as RFC 10024 and pure ML-KEM as draft-ietf-tls-mlkem. All of qcertchecker's cipher-suite, group and signature-scheme tables are generated from these registries.
+- **draft-ietf-lamps-pq-composite-sigs**: composite ML-DSA OIDs (`1.3.6.1.5.5.7.6.37–54`). The names may change while the draft is in progress.
+- **ITU-T X.509 (10/2019) §9.8**: alternative public key / signature extensions (`2.5.29.72–74`), recognised as "catalyst" hybrid certificates.
+- **draft-ietf-sshm-mlkem-hybrid-kex** (`mlkem768x25519-sha256`) and **draft-josefsson-ntruprime-ssh** (`sntrup761x25519-sha512`): post-quantum SSH key exchange.
+- **NIST IR 8547** (draft), *Transition to Post-Quantum Cryptography Standards*: deprecation of quantum-vulnerable algorithms (112-bit security deprecated after 2030, disallowed after 2035).
+- **NIST SP 800-57 Part 1 Rev. 5**: security strengths of RSA, ECC and DH key sizes (`rsaSecurity`, group bit strengths).
+
+## TLS protocol
+
+- RFC 8446 (TLS 1.3), RFC 5246 (TLS 1.2), RFC 4346 / 2246 (TLS 1.1 / 1.0), RFC 6101 (SSLv3).
+- RFC 6176 (prohibiting SSLv2), RFC 7568 (deprecating SSLv3), RFC 8996 (deprecating TLS 1.0 and 1.1).
+- RFC 7465 (prohibiting RC4), RFC 7919 (FFDHE groups), RFC 8422 (ECC cipher suites).
+- RFC 5746 (secure renegotiation), RFC 7507 (TLS_FALLBACK_SCSV), RFC 7627 (extended master secret).
+- RFC 6520 (heartbeat), RFC 7301 (ALPN), RFC 6066 (SNI, status_request), RFC 7685 (padding).
+- RFC 8701 (GREASE): used for the GREASE-intolerance probe.
+
+## Vulnerabilities checked
+
+| Check | Reference |
+|---|---|
+| Heartbleed | CVE-2014-0160; RFC 6520 §4 (a well-behaved server silently discards malformed heartbeats) |
+| OpenSSL CCS injection | CVE-2014-0224 |
+| ROBOT | CVE-2017-13099 and related; Böck, Somorovsky, Young, "Return Of Bleichenbacher's Oracle Threat", USENIX Security 2018 |
+| DROWN | CVE-2016-0800; Aviram et al., USENIX Security 2016 |
+| POODLE (SSLv3) | CVE-2014-3566 |
+| BEAST | CVE-2011-3389 |
+| CRIME / BREACH | CVE-2012-4929 / CVE-2013-3587 |
+| FREAK / Logjam | CVE-2015-0204 / CVE-2015-4000; Adrian et al., "Imperfect Forward Secrecy", CCS 2015 |
+| Sweet32 | CVE-2016-2183; Bhargavan & Leurent, CCS 2016 |
+| RC4 biases | CVE-2013-2566, CVE-2015-2808 |
+| LUCKY13 | CVE-2013-0169 |
+| Raccoon | CVE-2020-1968 |
+| Insecure renegotiation | CVE-2009-3555 |
+| Ticketbleed (reported "not tested") | CVE-2016-9244 |
+| Terrapin (SSH) | CVE-2023-48795; Bäumer, Brinkmann, Schwenk, USENIX Security 2024 |
+| regreSSHion (SSH version hint) | CVE-2024-6387 |
+
+## Certificates and PKI
+
+- RFC 5280 (X.509 profile), RFC 6125 / RFC 9525 (service identity / hostname matching).
+- CA/Browser Forum Baseline Requirements: 398-day maximum validity, shrinking to 47 days by 2029 under ballot SC-081; serial-number entropy; serverAuth EKU.
+- RFC 6960 (OCSP), RFC 7633 (TLS Feature / OCSP Must-Staple), RFC 6962 / RFC 9162 (Certificate Transparency).
+- RFC 6797 (HTTP Strict Transport Security; the 180-day threshold follows SSL Labs).
+- RFC 7468 (PEM), RFC 2315 / RFC 5652 (PKCS#7 / CMS), RFC 7292 (PKCS#12), RFC 5208 / 5958 (PKCS#8).
+- CVE-2020-0601 (explicit-parameter EC certificates).
+
+## E-mail transport security
+
+- RFC 8461 (MTA-STS): policy TXT record, HTTPS policy fetch, `mx` pattern matching.
+- RFC 8460 (SMTP TLS reporting).
+- RFC 7672 / RFC 6698 (DANE for SMTP / TLSA): not checked.
+- RFC 3207 (SMTP STARTTLS), RFC 2595 (IMAP/POP3), RFC 4217 (FTP), RFC 4642 (NNTP), RFC 5804 (ManageSieve), RFC 6120 (XMPP), RFC 4513 (LDAP), [MS-RDPBCGR] (RDP security negotiation), MySQL and PostgreSQL protocol documentation.
+
+## SSH
+
+- RFC 4251–4253 (SSH architecture, transport), RFC 8308 (extension negotiation), RFC 8332 (rsa-sha2), RFC 8709 (Ed25519/Ed448), RFC 9142 (key-exchange method recommendations), OpenSSH `PROTOCOL.certkeys` (certificate format) and `PROTOCOL` (strict KEX).

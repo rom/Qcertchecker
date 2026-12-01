@@ -35,6 +35,9 @@ func ContentType(format string) (string, string) {
 
 // Write renders r in the given format.
 func Write(w io.Writer, r *model.ScanResult, format string, color bool) error {
+	if r.Stats == nil {
+		r.Finalize()
+	}
 	switch format {
 	case "json":
 		enc := json.NewEncoder(w)
@@ -137,6 +140,37 @@ func gradeColor(g string) string {
 	return cRed
 }
 
+func versionColor(v string) string {
+	switch v {
+	case "TLS 1.3", "TLS 1.2":
+		return cGreen
+	case "TLS 1.1", "TLS 1.0":
+		return cYellow
+	}
+	return cRed
+}
+
+func expiryWarned(f []model.Finding) bool {
+	for _, x := range f {
+		if x.Category == "expiry" && (x.Severity == model.SevMedium || x.Severity == model.SevHigh) {
+			return true
+		}
+	}
+	return false
+}
+
+func vulnColor(status string) string {
+	switch status {
+	case model.VulnVulnerable:
+		return cRed
+	case model.VulnNotVulnerable:
+		return cGreen
+	case model.VulnInconclusive:
+		return cYellow
+	}
+	return cDim
+}
+
 func yn(b *bool) string {
 	if b == nil {
 		return "—"
@@ -152,6 +186,24 @@ func writeText(w io.Writer, r *model.ScanResult, color bool) error {
 	t.f("%s %s — %s\n", t.c(cBold, r.Tool), r.Version, r.Started.Format(time.RFC3339))
 	for _, s := range r.Services {
 		textService(t, s)
+	}
+	for _, m := range r.Mail {
+		t.f("\n%s %s\n", t.c(cBold, "══ Mail domain"), t.c(cBold, m.Domain))
+		if m.Error != "" {
+			t.f("  %s %s\n", t.c(cRed, "error:"), m.Error)
+		}
+		if len(m.MX) > 0 {
+			t.f("  MX: %s\n", strings.Join(m.MX, ", "))
+		}
+		if m.MTASTSTXT != "" {
+			t.f("  MTA-STS: mode %s, mx %s, max_age %dd (%s)\n", m.MTASTSMode, strings.Join(m.MTASTSMX, " "), m.MTASTSMaxAge/86400, m.MTASTSTXT)
+		}
+		if m.TLSRPT != "" {
+			t.f("  TLS-RPT: %s\n", m.TLSRPT)
+		}
+		for _, f := range m.Findings {
+			textFinding(t, f, "    ")
+		}
 	}
 	for _, fr := range r.Files {
 		t.f("\n%s %s (%d bytes", t.c(cBold, "══ File"), t.c(cBold, fr.Name), fr.Size)
@@ -201,6 +253,7 @@ func kindLabel(k string) string {
 
 func textSummary(t *tw, r *model.ScanResult) {
 	t.f("\n%s\n", t.c(cBold, "══ Summary"))
+	t.f("  %-5s %-34s %-6s %-8s %-19s %-7s %s\n", "Grade", "Service", "Proto", "Newest", "PQ key exchange", "Cert", "Note")
 	for _, s := range r.Services {
 		kx := "-"
 		if s.Quantum != nil {
@@ -210,20 +263,92 @@ func textSummary(t *tw, r *model.ScanResult) {
 		if g == "" {
 			g = "-"
 		}
-		t.f("  %-5s %-40s %-7s PQ-kex: %-18s %s\n", t.c(gradeColor(g), g), fmt.Sprintf("%s:%d", s.Host, s.Port), s.Protocol, t.c(quantumColor(model.Quantum(kx)), kx), s.Error)
+		days := "-"
+		if s.CertDaysLeft != nil {
+			days = fmt.Sprintf("%dd", *s.CertDaysLeft)
+		}
+		note := s.Error
+		if note == "" && len(s.Findings) > 0 && s.Findings[0].Severity.Rank() >= model.SevMedium.Rank() {
+			note = s.Findings[0].Title
+		}
+		ver := s.TLSVersion
+		if ver == "" {
+			ver = "-"
+		}
+		t.f("  %-5s %-34s %-6s %-8s %-19s %-7s %s\n", t.c(gradeColor(g), g), fmt.Sprintf("%s:%d", s.Host, s.Port), s.Protocol,
+			t.c(versionColor(ver), ver), t.c(quantumColor(model.Quantum(kx)), kx), days, note)
+	}
+	if st := r.Stats; st != nil {
+		t.f("\n  %s %d services", t.c(cBold, "Counters:"), st.Services)
+		for _, p := range []string{"tls", "ssh", "closed", "unknown"} {
+			if n := st.ByProtocol[p]; n > 0 {
+				t.f(", %d %s", n, p)
+			}
+		}
+		t.f("\n  TLS versions accepted:")
+		for _, v := range []string{"TLS 1.3", "TLS 1.2", "TLS 1.1", "TLS 1.0", "SSLv3", "SSLv2"} {
+			n := st.ByTLSVersion[v]
+			col := ""
+			if n > 0 {
+				col = versionColor(v)
+			}
+			t.f("  %s", t.c(col, fmt.Sprintf("%s: %d", v, n)))
+		}
+		t.f("\n  Newest version per service:")
+		for _, v := range []string{"TLS 1.3", "TLS 1.2", "TLS 1.1", "TLS 1.0", "SSLv3", "SSLv2"} {
+			if n := st.ByBestTLS[v]; n > 0 {
+				t.f("  %s: %d", v, n)
+			}
+		}
+		t.f("\n  Grades:")
+		for _, g := range []string{"A+", "A", "A-", "B", "C", "D", "E", "F", "T", "M"} {
+			if n := st.ByGrade[g]; n > 0 {
+				t.f("  %s: %d", t.c(gradeColor(g), g), n)
+			}
+		}
+		t.f("\n  PQ key exchange: %d/%d   Expired certificates: %d   Expiring (within limits): %d\n", st.PQKeyExchange, st.ByProtocol["tls"]+st.ByProtocol["ssh"], st.Expired, st.ExpiringSoon)
+		if len(st.Vulnerable) > 0 {
+			var parts []string
+			for name, n := range st.Vulnerable {
+				parts = append(parts, fmt.Sprintf("%s: %d", name, n))
+			}
+			sort.Strings(parts)
+			t.f("  Vulnerable services: %s\n", strings.Join(parts, ", "))
+		}
 	}
 }
 
 func textService(t *tw, s model.ServiceResult) {
 	t.f("\n%s %s:%d", t.c(cBold, "══"), t.c(cBold, s.Host), s.Port)
+	if s.Service != "" {
+		t.f("/%s", s.Service)
+	}
 	if s.IP != "" && s.IP != s.Host {
 		t.f(" (%s)", s.IP)
 	}
 	t.f(" — %s", strings.ToUpper(s.Protocol))
+	if s.TLSVersion != "" {
+		t.f(" %s", t.c(cBold+versionColor(s.TLSVersion), s.TLSVersion))
+	}
 	if s.Grade != "" {
 		t.f("  grade %s", t.c(cBold+gradeColor(s.Grade), s.Grade))
+		if s.GradeIfTrusted != "" {
+			t.f(" (%s if trusted)", s.GradeIfTrusted)
+		}
+	}
+	if s.CertDaysLeft != nil {
+		col := ""
+		if *s.CertDaysLeft < 0 {
+			col = cRed
+		} else if expiryWarned(s.Findings) {
+			col = cYellow
+		}
+		t.f("  cert %s", t.c(col, fmt.Sprintf("%dd", *s.CertDaysLeft)))
 	}
 	t.f("  [%s]\n", s.Duration)
+	if len(s.GradeCaps) > 0 {
+		t.f("  %s %s\n", t.c(cDim, "Grade limited by:"), strings.Join(s.GradeCaps, "; "))
+	}
 	if s.Error != "" {
 		t.f("  %s %s\n", t.c(cRed, "error:"), s.Error)
 	}
@@ -311,6 +436,51 @@ func textTLS(t *tw, r *model.TLSResult) {
 		yn(r.SecureReneg), yn(r.Compression), yn(r.FallbackSCSV), yn(r.ExtMasterSec))
 	t.f("  Session tickets: %s  Heartbeat: %s  OCSP stapling: %s  ALPN: %s\n",
 		yn(r.SessionTicket), yn(r.Heartbeat), yn(&r.OCSPStapled), strings.Join(r.ALPN, ","))
+	if h := r.HTTP; h != nil {
+		if h.Error != "" {
+			t.f("  HTTP: %s\n", t.c(cDim, h.Error))
+		} else {
+			hsts := "none"
+			if h.HSTS != "" {
+				hsts = fmt.Sprintf("max-age %dd", h.HSTSMaxAge/86400)
+				if h.HSTSSubdomains {
+					hsts += ", includeSubDomains"
+				}
+				if h.HSTSPreload {
+					hsts += ", preload"
+				}
+			}
+			enc := h.ContentEncoding
+			if enc == "" {
+				enc = "none"
+			}
+			t.f("  HTTP: status %d  HSTS: %s  compression: %s  server: %s\n", h.Status, hsts, enc, h.Server)
+		}
+	}
+	if len(r.Vulnerabilities) > 0 {
+		t.f("  %s\n", t.c(cBold, "Vulnerabilities:"))
+		for _, v := range r.Vulnerabilities {
+			kind := "derived"
+			if v.Active {
+				kind = "probed"
+			}
+			name := v.Name
+			if v.CVE != "" {
+				name += " (" + v.CVE + ")"
+			}
+			t.f("      %-16s %-52s %-8s %s\n", t.c(vulnColor(v.Status), v.Status), name, kind, t.c(cDim, v.Detail))
+		}
+	}
+	if len(r.Simulations) > 0 {
+		t.f("  %s\n", t.c(cBold, "Client simulations:"))
+		for _, sim := range r.Simulations {
+			if sim.Error != "" {
+				t.f("      %-34s %s\n", sim.Client, t.c(cRed, sim.Error))
+				continue
+			}
+			t.f("      %-34s %-8s %-46s %s\n", sim.Client, sim.Protocol, sim.Cipher, t.c(quantumColor(sim.Quantum), sim.Group))
+		}
+	}
 	t.f("  Chain trusted: %s  Hostname match: %s", yn(r.ChainTrusted), yn(r.HostnameMatch))
 	if r.ChainError != "" {
 		t.f("  %s", t.c(cDim, "("+r.ChainError+")"))

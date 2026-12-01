@@ -10,17 +10,23 @@ import (
 )
 
 // StartTLS protocols understood by the prober.
-var StartTLSProtocols = []string{"smtp", "imap", "pop3", "ftp", "xmpp", "ldap", "postgres"}
+var StartTLSProtocols = []string{"smtp", "imap", "pop3", "ftp", "xmpp", "xmpp-server", "ldap", "postgres", "mysql", "nntp", "sieve", "rdp"}
 
 // DefaultStartTLS maps well-known plaintext ports to their STARTTLS dialect.
 var DefaultStartTLS = map[int]string{
 	21:   "ftp",
 	25:   "smtp",
 	110:  "pop3",
+	119:  "nntp",
 	143:  "imap",
 	389:  "ldap",
 	587:  "smtp",
+	2525: "smtp",
+	3306: "mysql",
+	3389: "rdp",
+	4190: "sieve",
 	5222: "xmpp",
+	5269: "xmpp-server",
 	5432: "postgres",
 }
 
@@ -104,8 +110,12 @@ func startTLS(c net.Conn, proto, host string, deadline time.Time) error {
 		if !strings.HasPrefix(lines[len(lines)-1], "234") {
 			return fmt.Errorf("FTP AUTH TLS refused: %s", lines[len(lines)-1])
 		}
-	case "xmpp":
-		fmt.Fprintf(c, "<?xml version='1.0'?><stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams' to='%s' version='1.0'>", xmlEscape(host))
+	case "xmpp", "xmpp-server":
+		ns := "jabber:client"
+		if proto == "xmpp-server" {
+			ns = "jabber:server"
+		}
+		fmt.Fprintf(c, "<?xml version='1.0'?><stream:stream xmlns='%s' xmlns:stream='http://etherx.jabber.org/streams' to='%s' version='1.0'>", ns, xmlEscape(host))
 		if err := readUntil(br, "</stream:features>"); err != nil {
 			return err
 		}
@@ -160,6 +170,108 @@ func startTLS(c net.Conn, proto, host string, deadline time.Time) error {
 		}
 		if b != 'S' {
 			return fmt.Errorf("PostgreSQL server refused SSL (%q)", b)
+		}
+	case "nntp":
+		if _, err := br.ReadString('\n'); err != nil {
+			return err
+		}
+		fmt.Fprintf(c, "STARTTLS\r\n")
+		l, err := br.ReadString('\n')
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(l, "382") {
+			return fmt.Errorf("NNTP STARTTLS refused: %s", strings.TrimSpace(l))
+		}
+	case "sieve":
+		// ManageSieve greeting: capability lines ending with OK.
+		for {
+			l, err := br.ReadString('\n')
+			if err != nil {
+				return err
+			}
+			if strings.HasPrefix(strings.ToUpper(l), "OK") {
+				break
+			}
+		}
+		fmt.Fprintf(c, "STARTTLS\r\n")
+		l, err := br.ReadString('\n')
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(strings.ToUpper(l), "OK") {
+			return fmt.Errorf("ManageSieve STARTTLS refused: %s", strings.TrimSpace(l))
+		}
+	case "rdp":
+		// X.224 Connection Request carrying RDP_NEG_REQ asking for TLS or
+		// CredSSP (both start with a TLS handshake).
+		req := []byte{0x03, 0x00, 0x00, 0x13, 0x0e, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00,
+			0x01, 0x00, 0x08, 0x00, 0x03, 0x00, 0x00, 0x00}
+		if _, err := c.Write(req); err != nil {
+			return err
+		}
+		hdr := make([]byte, 4)
+		if _, err := io.ReadFull(br, hdr); err != nil {
+			return err
+		}
+		n := int(hdr[2])<<8 | int(hdr[3])
+		if n < 11 || n > 512 {
+			return fmt.Errorf("RDP: unexpected X.224 response length %d", n)
+		}
+		body := make([]byte, n-4)
+		if _, err := io.ReadFull(br, body); err != nil {
+			return err
+		}
+		// body: LI, CC, dst(2), src(2), class, then RDP_NEG_RSP/FAILURE.
+		if len(body) >= 15 {
+			neg := body[7:]
+			switch neg[0] {
+			case 0x02: // RDP_NEG_RSP
+				if neg[4] == 0 {
+					return fmt.Errorf("RDP server selected standard RDP security (no TLS)")
+				}
+			case 0x03:
+				return fmt.Errorf("RDP negotiation failure (code %d)", neg[4])
+			}
+		} else {
+			return fmt.Errorf("RDP server does not support TLS (legacy RDP security only)")
+		}
+	case "mysql":
+		// Initial handshake packet: 3-byte length, sequence id, payload.
+		hdr := make([]byte, 4)
+		if _, err := io.ReadFull(br, hdr); err != nil {
+			return err
+		}
+		n := int(hdr[0]) | int(hdr[1])<<8 | int(hdr[2])<<16
+		if n > 1<<16 {
+			return fmt.Errorf("MySQL: implausible handshake length %d", n)
+		}
+		pl := make([]byte, n)
+		if _, err := io.ReadFull(br, pl); err != nil {
+			return err
+		}
+		if len(pl) < 1 || pl[0] == 0xff {
+			return fmt.Errorf("MySQL server returned an error packet")
+		}
+		// Skip protocol version, NUL-terminated server version, thread id
+		// (4), auth data (8), filler (1); then capability flags (2).
+		i := 1
+		for i < len(pl) && pl[i] != 0 {
+			i++
+		}
+		i += 1 + 4 + 8 + 1
+		if i+2 > len(pl) {
+			return fmt.Errorf("MySQL: truncated handshake")
+		}
+		caps := int(pl[i]) | int(pl[i+1])<<8
+		if caps&0x0800 == 0 {
+			return fmt.Errorf("MySQL server does not support TLS")
+		}
+		// SSLRequest: CLIENT_SSL|PROTOCOL_41|SECURE_CONNECTION|LONG_PASSWORD.
+		req := []byte{32, 0, 0, 1, 0x01, 0xaa, 0x00, 0x00, 0, 0, 0, 1, 33}
+		req = append(req, make([]byte, 23)...)
+		if _, err := c.Write(req); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("unsupported STARTTLS protocol %q", proto)

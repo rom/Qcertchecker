@@ -31,9 +31,20 @@ type Options struct {
 	StartTLS string
 	// Timeout bounds every individual connection.
 	Timeout time.Duration
-	// Quick skips per-suite enumeration (protocols, groups and certificates
-	// are still collected).
+	// Quick skips per-suite enumeration, client simulations and active
+	// vulnerability probes (protocols, groups and certificates are still
+	// collected).
 	Quick bool
+	// Safe skips intrusive probes (Heartbleed, CCS injection, ROBOT) that
+	// send malformed messages.
+	Safe bool
+	// ProbeHTTP requests GET / to collect HSTS and compression headers.
+	// When false, the probe still runs if the server negotiates an HTTP
+	// ALPN protocol.
+	ProbeHTTP bool
+	// ExpiryWarnDays / ExpiryCritDays are the soft and hard certificate
+	// expiry limits (see certinfo.Options).
+	ExpiryWarnDays, ExpiryCritDays int
 	// Roots overrides the system trust store (tests).
 	Roots *x509.CertPool
 	// Now overrides the clock for certificate checks (tests).
@@ -172,6 +183,19 @@ func allSigAlgs() []uint16 {
 	return out
 }
 
+func sigAlgsStrongFirst() []uint16 {
+	var strong, sha1 []uint16
+	for _, id := range allSigAlgs() {
+		n := tlsreg.SigSchemeName(id)
+		if strings.Contains(n, "sha1") || strings.Contains(n, "md5") || strings.Contains(n, "sha224") {
+			sha1 = append(sha1, id)
+		} else {
+			strong = append([]uint16{id}, strong...) // higher code points (SHA-384/512, EdDSA, PSS) first
+		}
+	}
+	return append(strong, sha1...)
+}
+
 func (s *Scanner) helloFor(v uint16, ciphers []uint16) helloConfig {
 	cfg := helloConfig{version: v, ciphers: ciphers, groups: classicalGroups, sigAlgs: allSigAlgs(), renegSCSV: false}
 	switch v {
@@ -298,6 +322,17 @@ func (s *Scanner) Scan(ctx context.Context) (*model.TLSResult, error) {
 
 	// 6. Certificates.
 	s.collectCertificates(ctx, res, supported, ssl2Cert)
+
+	if !s.opts.Quick {
+		// 7. Client handshake simulations.
+		res.Simulations = s.simulate(ctx)
+		// 8. Active vulnerability probes.
+		res.Vulnerabilities = s.activeVulnerabilities(ctx, supported, !s.opts.Safe)
+	}
+	// 9. HTTP security headers.
+	if (s.opts.ProbeHTTP || len(res.ALPN) > 0) && s.opts.StartTLS == "" {
+		res.HTTP = s.probeHTTP(ctx)
+	}
 	return res, nil
 }
 
@@ -475,7 +510,9 @@ func (s *Scanner) enumerateSigSchemes(ctx context.Context) []string {
 			pfs = append(pfs, id)
 		}
 	}
-	remaining := allSigAlgs()
+	// Offer strong schemes first and SHA-1 last, so a SHA-1 choice reflects
+	// the server's own preference rather than our offer order.
+	remaining := sigAlgsStrongFirst()
 	var out []string
 	for i := 0; i < 24 && len(remaining) > 0 && ctx.Err() == nil; i++ {
 		cfg := s.helloFor(tlsreg.VersionTLS12, pfs)
@@ -628,7 +665,8 @@ func (s *Scanner) collectCertificates(ctx context.Context, res *model.TLSResult,
 		var parsed []*x509.Certificate
 		var infos []model.CertInfo
 		for i, der := range ch.certs {
-			opts := certinfo.Options{Now: s.now(), IncludePEM: true, ServedLeaf: i == 0}
+			opts := certinfo.Options{Now: s.now(), IncludePEM: true, ServedLeaf: i == 0,
+				ExpiryWarnDays: s.opts.ExpiryWarnDays, ExpiryCritDays: s.opts.ExpiryCritDays}
 			if i == 0 && ci == 0 {
 				opts.Hostname = hostname
 			}

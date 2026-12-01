@@ -29,17 +29,17 @@ func writeCert(t *testing.T, days int) string {
 func TestCLIFile(t *testing.T) {
 	p := writeCert(t, 200)
 	var out, errb bytes.Buffer
-	if code := run([]string{"-f", p, "--format", "json"}, nil, &out, &errb); code != 0 {
+	if code := run([]string{"--no-cache", "-f", p, "--format", "json"}, nil, &out, &errb); code != 0 {
 		t.Fatalf("code %d: %s", code, errb.String())
 	}
 	if !strings.Contains(out.String(), `"keyAlgorithm": "ECDSA"`) {
 		t.Fatalf("json output: %s", out.String())
 	}
 	out.Reset()
-	if code := run([]string{"-f", p, "--fail-on", "medium"}, nil, &out, &errb); code != 2 {
+	if code := run([]string{"--no-cache", "-f", p, "--fail-on", "medium"}, nil, &out, &errb); code != 2 {
 		t.Fatalf("self-signed leaf should trip --fail-on medium, got %d", code)
 	}
-	if code := run([]string{"-f", p, "--fail-on", "critical", "--no-color"}, nil, &out, &errb); code != 0 {
+	if code := run([]string{"--no-cache", "-f", p, "--fail-on", "critical", "--no-color"}, nil, &out, &errb); code != 0 {
 		t.Fatalf("code %d", code)
 	}
 	if !strings.Contains(out.String(), "cli.example") {
@@ -51,7 +51,7 @@ func TestCLIStdinAndOutFile(t *testing.T) {
 	data, _ := os.ReadFile(writeCert(t, -1))
 	o := filepath.Join(t.TempDir(), "r.html")
 	var out, errb bytes.Buffer
-	if code := run([]string{"-f", "-", "-o", o, "-q"}, bytes.NewReader(data), &out, &errb); code != 0 {
+	if code := run([]string{"--no-cache", "-f", "-", "-o", o, "-q"}, bytes.NewReader(data), &out, &errb); code != 0 {
 		t.Fatalf("code %d %s", code, errb.String())
 	}
 	b, _ := os.ReadFile(o)
@@ -65,7 +65,7 @@ func TestCLIMisc(t *testing.T) {
 	if run([]string{"--version"}, nil, &out, &errb) != 0 || !strings.HasPrefix(out.String(), "qcertchecker") {
 		t.Fatal("version")
 	}
-	if run(nil, nil, &out, &errb) != 1 {
+	if run([]string{"--no-cache"}, nil, &out, &errb) != 1 {
 		t.Fatal("no args should fail with usage")
 	}
 	if run([]string{"--fail-on", "bogus", "-f", "x"}, nil, &out, &errb) != 1 {
@@ -77,5 +77,48 @@ func TestCLIMisc(t *testing.T) {
 	got := reorder([]string{"example.com", "-p", "443", "--quick", "b.example"})
 	if strings.Join(got, " ") != "-p 443 --quick example.com b.example" {
 		t.Fatalf("reorder: %v", got)
+	}
+}
+
+func TestCLICacheChangeDetection(t *testing.T) {
+	dir := t.TempDir()
+	cache := filepath.Join(dir, "cache.json")
+	p := writeCert(t, 200)
+	var out, errb bytes.Buffer
+	run1 := func() string {
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"--cache", cache, "-f", p, "--format", "json"}, nil, &out, &errb); code != 0 {
+			t.Fatalf("code %d %s", code, errb.String())
+		}
+		return out.String()
+	}
+	if s := run1(); !strings.Contains(s, `"status": "new"`) {
+		t.Fatalf("first run should be new: %s", s)
+	}
+	if s := run1(); !strings.Contains(s, `"status": "unchanged"`) {
+		t.Fatalf("second run should be unchanged")
+	}
+	// Replace the file with a different certificate under the same name.
+	data, _ := os.ReadFile(writeCert(t, 300))
+	os.WriteFile(p, data, 0o600)
+	if s := run1(); !strings.Contains(s, `"status": "changed"`) || !strings.Contains(s, "renewed since last check") {
+		t.Fatalf("third run should report a change: %s", s)
+	}
+	// Exclude it: subsequent runs mark it excluded and it is dropped.
+	out.Reset()
+	if code := run([]string{"--cache", cache, "--cache-exclude", "cn=cli.*"}, nil, &out, &errb); code != 0 {
+		t.Fatalf("exclude: %d %s", code, errb.String())
+	}
+	if s := run1(); !strings.Contains(s, `"status": "excluded"`) {
+		t.Fatalf("should be excluded: %s", s)
+	}
+	out.Reset()
+	run([]string{"--cache", cache, "--cache-list"}, nil, &out, &errb)
+	if !strings.Contains(out.String(), "0 cached certificate(s)") || !strings.Contains(out.String(), "cn=cli.*") {
+		t.Fatalf("list: %s", out.String())
+	}
+	if code := run([]string{"--no-cache", "--cache-list"}, nil, &out, &errb); code != 1 {
+		t.Fatal("--no-cache with cache options should fail")
 	}
 }

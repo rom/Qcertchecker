@@ -44,8 +44,35 @@ dependencies. The focus here is certificates and crypto rather than PHP.
   - Chains are verified against the system trust store, and the hostname is
     checked.
   - The scanner flags incorrect chain order and roots included in the chain.
-- **STARTTLS**: SMTP, IMAP, POP3, FTP, XMPP, LDAP and PostgreSQL. The
-  dialect is chosen from the port automatically or by detecting the greeting.
+- **STARTTLS**: SMTP, IMAP, POP3, FTP, NNTP, ManageSieve, XMPP
+  (client and server), LDAP, PostgreSQL, MySQL and RDP. The dialect is
+  chosen from the port automatically or by detecting the greeting.
+- **Ports**: about 45 well-known TLS, STARTTLS and SSH ports are named
+  (HTTPS variants, SMTPS, IMAPS, POP3S, LDAPS, DNS-over-TLS, FTPS, SIPS,
+  AMQPS, MQTTS, Kafka, Kubernetes, WinRM, syslog-TLS, IRC-TLS…). Select them
+  with `-p common` (the most frequent) or `-p tls` (all of them).
+- **Vulnerability checks**:
+  - Active probes: Heartbleed (a 64-byte forged-length heartbeat; the
+    response is discarded unread), OpenSSL CCS injection, ROBOT
+    (Bleichenbacher padding oracle), TLS version intolerance and GREASE
+    intolerance.
+  - Derived from scan data: DROWN, POODLE, BEAST, CRIME, BREACH, FREAK,
+    Logjam, Sweet32, RC4, LUCKY13, Raccoon, insecure renegotiation and
+    downgrade protection.
+  - `--safe` skips the three intrusive probes.
+- **Client handshake simulations** show what Chrome, Firefox, Safari, Go,
+  OpenSSL 3.5 / 1.1.1, Java 21 / 8, Android 4.4, IE 11 / Windows 7 and
+  IE 6/8 on Windows XP would negotiate: protocol, cipher, and whether the
+  key exchange is post-quantum.
+- **HTTP security headers** on HTTPS ports: HSTS (max-age,
+  includeSubDomains, preload), compression (BREACH), HPKP.
+
+### E-mail domains
+- An `mx:example.com` target scans every MX host on port 25 with STARTTLS,
+  in the spirit of CheckTLS's receiver test.
+- It also checks the domain's MTA-STS policy (RFC 8461): the TXT record,
+  the HTTPS policy fetch, the mode, and whether every MX matches the policy.
+- It checks for TLS-RPT (RFC 8460) too.
 
 ### SSH services
 - Banner, software version and protocol version (SSH-1 is flagged).
@@ -76,14 +103,43 @@ Upload them in the GUI or pass them with `-f` on the command line.
   and X.509 alternative-key ("catalyst") hybrid certificates. Certificates
   that Go's x509 parser rejects are still analysed straight from their ASN.1.
 
+### Certificate cache and change detection
+- Every certificate, SSH host key and analysed file item is recorded in a
+  local cache (`~/.cache/qcertchecker/certcache.json`, with the PEM). The
+  CLI and the GUI share it.
+- On each check, every certificate is compared with its cached copy and
+  reported as **new**, **unchanged**, **renewed** (same identity, later
+  expiry) or **changed**. The change report names the exact fields that
+  differ: subject, issuer, names added or removed, key algorithm or size,
+  key rotation, signature algorithm, serial, validity, served chain, SSH
+  principals. A history of earlier versions is kept.
+- **Exclude** certificates from caching with patterns
+  (`--cache-exclude '*.lab.example.com'`, `fp=AB12CD34`, `cn=test*`,
+  `host:port`…). **Drop** entries with `--cache-drop` or `--cache-clear`,
+  list them with `--cache-list`, or manage everything in the GUI's Cache
+  tab. Private keys are never cached.
+
 ### Findings, grading and quantum readiness
 - Each finding has a severity (critical / high / medium / low / info / ok)
-  and a plain-language explanation. Examples: expired or expiring
-  certificates, weak RSA/EC keys, SHA-1/MD5 signatures, a missing SAN, a
-  hostname mismatch, an untrusted chain, SSLv3/TLS 1.0, RC4/3DES/NULL/export
-  suites, no forward secrecy, small DH groups, Terrapin, outdated OpenSSH.
-- A grade per service: **A+** means no issues plus post-quantum key
-  exchange, and grades run down to **F** for critical issues.
+  and a plain-language explanation. Examples: weak RSA/EC keys, SHA-1/MD5
+  signatures, **wildcard certificates** (low; medium when malformed or
+  overly broad), a missing SAN, a hostname mismatch, an untrusted or
+  incomplete chain, Must-Staple without stapling, SSLv3/TLS 1.0,
+  RC4/3DES/NULL/export suites, no forward secrecy or AEAD, small DH groups,
+  SHA-1 handshake signatures, missing HSTS, modern clients unable to
+  connect, Terrapin, outdated OpenSSH.
+- **Certificate expiry is a separate check** with a configurable soft limit
+  (`--expiry-warn`, default 30 days, medium) and hard limit
+  (`--expiry-crit`, default 7 days, high). Expired is always critical.
+  It applies to served chains, SSH certificates and files, and also appears
+  as "cert days left" per service.
+- A grade per service, modelled on SSL Labs' rating guide: the
+  severity-based grade, lowered by **grade caps**, each of which is
+  explained in the report.
+  - **A+** requires post-quantum key exchange and, for HTTPS, HSTS of at
+    least 180 days.
+  - **T** means the chain is untrusted and **M** means the name doesn't
+    match. Both show the grade the service would otherwise get.
 - A **quantum-readiness summary** covers two things:
   - **Key exchange**: is it protected against harvest-now-decrypt-later?
   - **Authentication**: are the certificates or host keys post-quantum?
@@ -92,10 +148,21 @@ Upload them in the GUI or pass them with `-f` on the command line.
 - **Text** with colour, **JSON**, **CSV** (one row per finding),
   **Markdown**, a self-contained **HTML** report and **PDF**.
 - `--fail-on SEVERITY` exit codes for CI gating.
+- **Counters** in every summary: services per protocol, services accepting
+  each TLS version, the newest version per service, grades, PQ key
+  exchange, vulnerable services, and expired or expiring certificates.
+  Each host header shows its newest TLS version.
+- **Sorting**: `--sort host|port|protocol|grade|tls|expiry|severity` with
+  `--desc`. Every table in the GUI and in the HTML report sorts by clicking
+  its column headers, ascending or descending.
+- **Parallelism**: `-t/--threads` (or the GUI's "Parallel scans" field) sets
+  how many endpoints are scanned at once.
 - **Web GUI** with:
-  - a scan form, live progress and a cancel button;
+  - a scan form with live progress and a cancel button;
   - drag-and-drop file analysis and a paste box for PEM or SSH keys;
-  - history, downloads in every format, and a reference page.
+  - history, downloads in every format, a certificate cache manager and a
+    reference page.
+  - Choose its port with `--port`.
 
 ## Install
 
@@ -129,12 +196,28 @@ openssl s_client -connect example.com:443 -showcerts </dev/null | qcertchecker -
 # CI gate: fail on anything high or worse
 qcertchecker --fail-on high --format json -o scan.json example.com
 
-# Web GUI
-qcertchecker --web        # then open http://127.0.0.1:8089/
+# Every known TLS/STARTTLS/SSH port, 32 parallel workers, worst grades first
+qcertchecker -p tls -t 32 --sort grade --desc 192.0.2.0/28
+
+# Mail domain: MX hosts over STARTTLS + MTA-STS / TLS-RPT
+qcertchecker mx:example.com
+
+# Stricter expiry limits; skip intrusive probes
+qcertchecker --expiry-warn 45 --expiry-crit 14 --safe example.com
+
+# Certificate cache: list, exclude, drop
+qcertchecker --cache-list
+qcertchecker --cache-exclude '*.lab.example.com' --cache-drop fp=AB12CD34
+
+# Web GUI on another port
+qcertchecker --web --port 9000   # then open http://127.0.0.1:9000/
 ```
 
 See [docs/USAGE.md](docs/USAGE.md) for every flag, the target syntax, the
-rating rules and the JSON schema overview.
+rating rules and the JSON schema overview. See
+[docs/REFERENCES.md](docs/REFERENCES.md) for the standards, research and
+tools behind each check, including the CIRG statement on lattice
+cryptography that shapes the post-quantum advice.
 
 ## How it works
 
@@ -150,6 +233,11 @@ rating rules and the JSON schema overview.
 - **Certificates**: chains come from a normal crypto/tls handshake (which
   also covers TLS 1.3) and from raw TLS 1.2 hellos restricted to ECDSA, RSA
   or DSS suites.
+- **Vulnerability probes** reuse the raw handshake: after the server's
+  first flight they send one deliberately malformed message (a heartbeat
+  with a forged length, an early ChangeCipherSpec, or ClientKeyExchanges
+  with valid and invalid RSA padding). They then compare the server's
+  reactions, and never store returned data.
 - **SSH**: the scanner reads the server's KEXINIT. For each host-key type it
   then sends a KEXINIT limited to that type plus an ephemeral
   curve25519/ECDH/DH public value. The server's KEX reply contains the host
@@ -164,7 +252,8 @@ internal/tlsscan      raw ClientHello prober, SSLv2, STARTTLS, chain retrieval
 internal/sshscan      SSH banner/KEXINIT/host-key prober and algorithm ratings
 internal/certinfo     X.509 / CSR / CRL / key / SSH key analysis, PQC OIDs, findings
 internal/certfile     file-format detection (PEM, DER, PKCS#7, PKCS#12, OpenSSH, RFC 4716…)
-internal/scanner      target expansion, protocol detection, concurrency, grading
+internal/scanner      target expansion, protocol detection, concurrency, grading, mail policy
+internal/certcache    certificate cache, change detection, exclusions
 internal/report       text / JSON / CSV / Markdown / HTML / PDF writers
 internal/web          web GUI (embedded assets) and JSON API
 internal/target, portspec   target & port parsing (from qphpscanner)

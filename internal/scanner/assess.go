@@ -168,7 +168,7 @@ func AssessTLS(s *model.ServiceResult) {
 
 	// Certificates.
 	if t.ChainTrusted != nil && !*t.ChainTrusted {
-		add(model.SevHigh, "chain", "Certificate chain not trusted", t.ChainError)
+		add(model.SevHigh, "trust", "Certificate chain not trusted", t.ChainError)
 	} else if t.ChainTrusted == nil && t.ChainError != "" {
 		add(model.SevHigh, "chain", "Certificate problem", t.ChainError)
 	}
@@ -232,13 +232,15 @@ func AssessTLS(s *model.ServiceResult) {
 	}
 	q.Verdict = quantumVerdict(q)
 	s.Quantum = q
+	extra, caps := deriveTLS(s)
+	f = append(f, extra...)
 	switch q.KeyExchange {
 	case model.QuantumVulnerable:
 		add(model.SevLow, "quantum", "No post-quantum key exchange", "Recorded sessions could be decrypted by a future quantum computer (harvest-now-decrypt-later). Enable X25519MLKEM768 (OpenSSL 3.5+, BoringSSL, Go 1.24+, nginx/Caddy with a PQ-capable TLS library).")
 	default:
 		add(model.SevOK, "quantum", "Post-quantum hybrid key exchange supported", strings.Join(q.PQAlgorithms, ", "))
 	}
-	finish(s, f)
+	finishGraded(s, f, caps, t.HTTP)
 }
 
 // AssessSSH derives findings, quantum readiness and a grade for SSH.
@@ -347,7 +349,27 @@ func AssessSSH(s *model.ServiceResult) {
 			f[i].Category = "quantum"
 		}
 	}
-	finish(s, f)
+	if q.KeyExchange != model.QuantumVulnerable {
+		has1024 := false
+		for _, a := range q.PQAlgorithms {
+			if strings.Contains(a, "1024") {
+				has1024 = true
+			}
+		}
+		if !has1024 {
+			f = append(f, model.Finding{Severity: model.SevInfo, Category: "quantum", Title: "Highest post-quantum security level not offered",
+				Detail: "The Cryptography Incident Review Group (30 Nov 2026) recommends the highest security level each application can support; consider mlkem1024nistp384-sha384 alongside the current hybrid."})
+		}
+	}
+	for _, hk := range r.HostKeys {
+		if hk.Kind == "ssh-certificate" && hk.NotAfter != nil {
+			na := *hk.NotAfter
+			if s.CertExpiry == nil || na.Before(*s.CertExpiry) {
+				s.CertExpiry, s.CertDaysLeft = &na, hk.DaysLeft
+			}
+		}
+	}
+	finishGraded(s, f, nil, nil)
 }
 
 func oldOpenSSH(sw string) string {

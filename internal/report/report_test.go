@@ -67,7 +67,7 @@ func TestAllFormats(t *testing.T) {
 				t.Fatal("csv content")
 			}
 		case "md":
-			if !strings.Contains(out, "| example.com:443 | tls | B |") {
+			if !strings.Contains(out, "| example.com:443 | tls |  | B |") {
 				t.Fatalf("md summary:\n%s", out)
 			}
 		}

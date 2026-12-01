@@ -1,0 +1,51 @@
+# Changelog
+
+## Unreleased
+
+### Added
+- **Vulnerability checks**:
+  - Active probes: Heartbleed, OpenSSL CCS injection, ROBOT, TLS version
+    intolerance and GREASE intolerance. `--safe` skips the intrusive ones.
+  - Derived from the scan: DROWN, POODLE, BEAST, CRIME, BREACH, FREAK,
+    Logjam, Sweet32, RC4, LUCKY13, Raccoon, insecure renegotiation and
+    downgrade protection.
+  - Ticketbleed is listed as "not tested".
+- **Client handshake simulations** for 12 browsers, runtimes and legacy
+  clients.
+- **HTTP security headers** on HTTPS ports: HSTS, compression (BREACH),
+  HPKP.
+- **SSL Labs-style grading**: grade caps with reasons, T (untrusted) and M
+  (name mismatch) grades with the "if trusted" grade, and A+ requiring PQ
+  key exchange plus HSTS ≥ 180 days.
+- **Certificate expiry as a separate check** with configurable soft and
+  hard limits (`--expiry-warn`, `--expiry-crit`; also in the GUI), plus
+  per-service days left.
+- **Wildcard certificates** are now a low finding, or medium when malformed
+  or overly broad.
+- **Certificate cache with change detection**:
+  - Reports whether each certificate is new, unchanged, renewed or changed,
+    with a field-level diff and history.
+  - Exclusion patterns, drop, clear and list commands (`--cache*` flags);
+    a Cache tab in the GUI; `/api/cache` endpoints.
+- **`mx:domain` targets**: the domain's MX hosts over STARTTLS, plus
+  MTA-STS and TLS-RPT policy checks.
+- **More ports and STARTTLS dialects**:
+  - `-p tls` covers about 45 named TLS/STARTTLS/SSH ports, and `-p common`
+    is broader.
+  - New dialects: NNTP, ManageSieve, RDP, MySQL, XMPP server-to-server.
+- **Counters** in every report: services per TLS version, newest version
+  per service, grades, PQ key exchange, vulnerable and expiring services.
+  Each host header shows its newest TLS version.
+- **Sorting**: `--sort`/`--desc` on the CLI; click-to-sort columns in every
+  GUI and HTML-report table.
+- **Parallelism and web port**: `-t/--threads` (and the GUI's "Parallel
+  scans" field) for parallel workers; `--port`/`--web-port` for the GUI.
+- **Post-quantum advice** following the CIRG statement of 30 Nov 2026:
+  prefer the highest ML-KEM/ML-DSA level and hybrids.
+- `docs/REFERENCES.md`.
+- GitHub Actions CI: gofmt, vet, race-enabled tests, cross-builds,
+  govulncheck.
+
+## 0.1.0
+- Initial release: TLS/SSH scanning, cipher and group enumeration incl.
+  ML-KEM hybrids, certificate and key file analysis, reports, web GUI.
