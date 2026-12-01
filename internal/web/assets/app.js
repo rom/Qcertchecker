@@ -860,7 +860,7 @@
   }
 
   // ------------------------------------------------- RDP / IKE / DNS(SEC)
-  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard", nts: "NTS", ipmi: "IPMI", vnc: "VNC", ldap: "LDAP", mssql: "SQL Server", radsec: "RadSec" };
+  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard", nts: "NTS", ipmi: "IPMI", vnc: "VNC", ldap: "LDAP", mssql: "SQL Server", radsec: "RadSec", mongodb: "MongoDB", redis: "Redis" };
   // UDP-only protocols: the card header shows "port/udp" so a QUIC card is
   // distinguishable from the TCP (TLS) card of the same host:port.
   const UDP_PROTOS = new Set(["quic", "wireguard", "ipmi"]);
@@ -1302,6 +1302,81 @@
       r.error ? el("p", { class: "error", text: _t("RadSec error: {err}", { err: r.error }) }) : null);
   }
 
+  // ------------------------------------------------------- MongoDB / Redis
+  // dbTransport: tls false → no TLS (red); tls + plaintext → TLS optional
+  // (orange); tls only → TLS required (green).
+  function dbTransport(x) {
+    if (!x.tls) return { cls: "vs-bad", text: _t("no TLS") };
+    if (x.plaintext) return { cls: "vs-orange", text: _t("TLS optional") };
+    return { cls: "vs-ok", text: _t("TLS required") };
+  }
+  const dbPill = (o, tip) => el("span", { class: "vstat " + o.cls, text: o.text, title: tip || null });
+  // dbAuth: null when unknown.
+  function dbAuth(kind, x) {
+    if (kind === "mongodb") {
+      if (x.authRequired === false || x.plainAuthRequired === false) return { cls: "vs-bad", text: _t("no authentication") };
+      if (x.authRequired === true) return { cls: "vs-ok", text: _t("authentication required") };
+      return null;
+    }
+    if (x.authRequired === false) return { cls: x.clientCertRequested ? "vs-orange" : "vs-bad", text: _t("no authentication") };
+    if (x.authRequired === true) return { cls: "vs-ok", text: _t("authentication required") };
+    return null;
+  }
+  const dbNoAuth = (s) => (!!s.mongodb && (s.mongodb.authRequired === false || s.mongodb.plainAuthRequired === false)) ||
+    (!!s.redis && s.redis.authRequired === false && !s.redis.clientCertRequested);
+  const dbNoTls = (s) => [s.mongodb, s.redis].some((x) => !!x && (!x.tls || x.plaintext));
+  function dbLife(kind, version) {
+    const v = parseFloat(String(version || ""));
+    if (isNaN(v)) return null;
+    if (kind === "mongodb") {
+      if (v < 6) return { cls: "vs-bad", text: _t("end of life") };
+      if (v < 8) return { cls: "vs-orange", text: _t("nearing end of support") };
+      return null;
+    }
+    return Math.floor(v) < 6 ? { cls: "vs-bad", text: _t("end of life") } : null;
+  }
+  function authCell(o) {
+    return kvCellNode(_t("Authentication required"), o ? el("span", { class: "vstat " + o.cls, text: o.text }) : el("span", { class: "v-unk", text: "—" }));
+  }
+  function versionCell(kind, version) {
+    const l = dbLife(kind, version);
+    return kvCellNode(_t("Version"), version ? [el("span", { class: "mono", text: version + " " }), l ? dbPill(l) : null] : el("span", { class: "v-unk", text: "—" }));
+  }
+  function mongoBox(m) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(kvCellNode("TLS", dbPill(dbTransport(m))));
+    g.appendChild(boolCell(_t("Unencrypted connections accepted"), !!m.plaintext, { good: false }));
+    g.appendChild(boolCell(_t("Client certificate requested"), !!m.clientCertRequested, { good: null }));
+    g.appendChild(authCell(dbAuth("mongodb", m)));
+    if (m.plainAuthRequired === true || m.plainAuthRequired === false) g.appendChild(boolCell(_t("Authentication required (unencrypted)"), m.plainAuthRequired, { good: true }));
+    g.appendChild(versionCell("mongodb", m.version));
+    if (m.maxWireVersion) g.appendChild(textCell(_t("Wire version"), String(m.maxWireVersion), "mono"));
+    if (m.mongos) g.appendChild(boolCell("mongos", true, { good: null, tip: _t("Sharded cluster router") }));
+    if (m.databases) g.appendChild(textCell(_t("Databases visible without login"), fmtNum(m.databases), "v-bad"));
+    const kv = kvList();
+    kv.add(_t("Replica set"), m.replicaSet, "mono");
+    kv.add(_t("Compression"), isArr(m.compression) ? chips(m.compression) : null);
+    kv.add(_t("Authentication error"), m.authError, "mono wrap-any");
+    return sub("MongoDB", null, g, kv,
+      el("p", { class: "note", text: _t("Only the driver handshake and an anonymous listDatabases (outcome and count) are used; no data is read.") }),
+      m.error ? el("p", { class: "error", text: _t("MongoDB error: {err}", { err: m.error }) }) : null);
+  }
+  function redisBox(r) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(kvCellNode("TLS", dbPill(dbTransport(r))));
+    g.appendChild(boolCell(_t("Unencrypted connections accepted"), !!r.plaintext, { good: false }));
+    g.appendChild(boolCell(_t("Client certificate requested"), !!r.clientCertRequested, { good: null }));
+    g.appendChild(authCell(dbAuth("redis", r)));
+    g.appendChild(boolCell(_t("Protected mode"), !!r.protectedMode, { good: null, tip: _t("Without a password, only loopback clients may run commands") }));
+    g.appendChild(versionCell("redis", r.version));
+    if (r.mode) g.appendChild(textCell(_t("Mode"), r.mode));
+    const kv = kvList();
+    kv.add(_t("Reply"), r.reply, "mono wrap-any");
+    return sub(r.server || "Redis", null, g, kv,
+      el("p", { class: "note", text: _t("Only PING (and INFO server when no password is set) are sent; no keys are read.") }),
+      r.error ? el("p", { class: "error", text: _t("Redis error: {err}", { err: r.error }) }) : null);
+  }
+
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
   function ikeBox(k, key) {
     const g = el("div", { class: "kv-grid" });
@@ -1563,6 +1638,15 @@
         ? el("span", { class: "vstat vs-ok", text: "PSK", title: _t("yes — post-quantum mitigation") })
         : el("span", { class: "vstat vs-warn", text: _t("no PSK"), title: _t("A preshared key is WireGuard's only protection against a future quantum computer") }));
     }
+    for (const [kind, x] of [["mongodb", s.mongodb], ["redis", s.redis]]) {
+      if (!x) continue;
+      if (kind === "redis" && x.server && x.server !== "Redis") meta.push(el("span", { class: "mono", text: x.server }));
+      const l = dbLife(kind, x.version);
+      if (x.version) meta.push(el("span", { class: "vstat " + (l ? l.cls : "vs-na"), text: x.version, title: l ? l.text : null }));
+      meta.push(dbPill(dbTransport(x)));
+      const a = dbAuth(kind, x);
+      if (a) meta.push(dbPill(a));
+    }
     if (s.mssql) {
       if (s.mssql.product || s.mssql.major) meta.push(mssqlProductPill(s.mssql));
       meta.push(mssqlEncPill(s.mssql));
@@ -1637,6 +1721,8 @@
       if (s.nts) body.appendChild(ntsBox(s.nts));
       if (s.ldap) body.appendChild(ldapBox(s.ldap));
       if (s.mssql) body.appendChild(mssqlBox(s.mssql));
+      if (s.mongodb) body.appendChild(mongoBox(s.mongodb));
+      if (s.redis) body.appendChild(redisBox(s.redis));
       if (s.radsec) body.appendChild(radsecBox(s.radsec));
       if (s.vnc) body.appendChild(vncBox(s.vnc, key));
       if (s.ipmi) body.appendChild(ipmiBox(s.ipmi));
@@ -1800,6 +1886,12 @@
         const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
         const n = svcs.filter(pr).length;
         add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.mongodb || s.redis)) {
+        const n1 = svcs.filter(dbNoAuth).length, n2 = svcs.filter(dbNoTls).length;
+        const hard = svcs.some((s) => [s.mongodb, s.redis].some((x) => !!x && !x.tls));
+        add({ id: "db-noauth", n: n1, label: N_("Databases without authentication"), tip: N_("MongoDB / Redis servers that answer without credentials"), cls: n1 ? "stat-bad" : "stat-good", svc: dbNoAuth });
+        add({ id: "db-notls", n: n2, label: N_("Databases without required TLS"), tip: N_("MongoDB / Redis servers that accept unencrypted connections"), cls: n2 ? (hard ? "stat-bad" : "stat-warn") : "stat-good", svc: dbNoTls });
       }
       if (svcs.some((s) => s.mssql)) {
         const pr = (s) => mssqlWeak(s.mssql);
@@ -2315,7 +2407,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.mssqlradsec", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.mssqlradsec", "ref.mongoredis", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -2354,8 +2446,8 @@
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
     "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
-    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "check-mssql", "check-radsec", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec"];
+    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "check-mssql", "check-radsec", "check-mongodb", "check-redis", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {
