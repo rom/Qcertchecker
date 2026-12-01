@@ -177,6 +177,31 @@ documents.
 - RFC 4511 (LDAP protocol), RFC 4512 §5.1 (root DSE), RFC 4513 (authentication methods, anonymous and unauthenticated binds, StartTLS), RFC 4422 (SASL), RFC 6331 (DIGEST-MD5 to historic), RFC 3494 (LDAPv2 to historic).
 - Microsoft ADV190023 (LDAP channel binding and signing), "Domain controller: LDAP server signing requirements", and the [MS-ADTS] root DSE attributes (domainFunctionality, forestFunctionality, supportedCapabilities).
 
+## SQL Server
+
+- [MS-TDS] Tabular Data Stream Protocol: §2.2.6.5 PRELOGIN (VERSION, ENCRYPTION), §3.2.5.2 (TLS handshake carried in PRELOGIN packets), TDS 8.0 (TLS-first, ALPN `tds/8.0`).
+- Microsoft: "Configure SQL Server Database Engine for encrypting connections", "TDS 8.0 and strict encryption" (SQL Server 2022), and the SQL Server lifecycle dates.
+
+## RadSec
+
+- RFC 6614 (TLS Encryption for RADIUS: mutual authentication, port 2083), RFC 7360 (RADIUS over DTLS), RFC 9765 (RADIUS/1.1 via ALPN, removing MD5).
+- RFC 9765 and the IETF RADEXT drafts on deprecating insecure transports (BlastRADIUS, CVE-2024-3596, showed the MD5 Response Authenticator weakness).
+
+## MongoDB
+
+- MongoDB Wire Protocol (OP_MSG, legacy OP_QUERY/OP_REPLY), the `hello`/`isMaster` handshake (maxWireVersion per release), BSON specification (bsonspec.org).
+- MongoDB Security Checklist: enable access control, `net.tls.mode: requireTLS`, X.509 client authentication; MongoDB support policy (6.0 EOL July 2025, 7.0 EOL August 2026).
+
+## Redis / Valkey
+
+- RESP protocol specification; Redis Security (protected mode, `requirepass`, ACLs since 6.0) and TLS (`tls-port`, `tls-auth-clients`, `port 0`).
+- Valkey documentation (fork of Redis 7.2.4, `valkey_version` in INFO).
+
+## CAA and DANE
+
+- RFC 8659 (DNS Certification Authority Authorization, CAA), RFC 8657 (CAA `accounturi` and `validationmethods`), CA/Browser Forum Baseline Requirements §3.2.2.8 (CAA checking), the CCADB list of CAA identifiers.
+- RFC 6698 (DANE TLSA), RFC 7671 (DANE operational guidance), RFC 7672 (SMTP security via opportunistic DANE TLS), RFC 7218 (TLSA acronyms: PKIX-TA, PKIX-EE, DANE-TA, DANE-EE).
+
 ## Certificate chains
 
 - RFC 5280 §4.2.1.9 (basicConstraints, pathLen), §4.2.1.3 (keyUsage), §4.2.2.1 (AIA caIssuers), §6 (path validation).

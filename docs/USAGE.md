@@ -34,6 +34,10 @@ Flags may appear before or after targets.
 | `nts://host[:port]`, `host:4460` | NTS key establishment (TLS 1.3, ALPN `ntske/1`) |
 | `ipmi://host[:port]`, `host:623` | IPMI / BMC (UDP) |
 | `vnc://host[:port]`, `host:5900`–`5903` | VNC (RFB) security types |
+| `mssql://host[:port]`, `sqlserver://host`, `host:1433` | SQL Server: PRELOGIN (version, encryption), TLS inside TDS, TDS 8.0 strict |
+| `mongodb://host[:port]`, `host:27017` | MongoDB: TLS and unencrypted access, wire version, authentication |
+| `redis://host[:port]`, `rediss://`, `valkey://`, `host:6379`, `host:6380` | Redis / Valkey: TLS and unencrypted access, client certificates, authentication |
+| `radsec://host[:port]` | RADIUS over TLS (2083). A plain `host:2083` is treated as RadSec only if it requests a client certificate or speaks RADIUS/1.1, since cPanel also uses 2083 |
 | `ldap://host`, `host:389`, `host:3268`, `ldaps://host`, `host:636`, `host:3269` | TLS (STARTTLS or LDAPS) plus LDAP root DSE and anonymous-bind checks |
 | `10.0.0.0/28`, `10.0.0.1-20`, `10.0.0.*`, `2001:db8::1-2001:db8::ff` | ranges |
 
@@ -45,13 +49,13 @@ stdin; `#` starts a comment).
 | Flag | Default | Description |
 |---|---|---|
 | `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500, IPMI UDP 623, OpenVPN 1194, VNC 5900 and WireGuard UDP 51820) |
-| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `nts`, `ipmi`, `vnc`, `ldap`, `mail`. A skipped endpoint is listed with "… checks disabled" |
+| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `nts`, `ipmi`, `vnc`, `ldap`, `mssql`, `radsec`, `mongodb`, `redis`, `caa`, `dane`, `mail`. A skipped endpoint is listed with "… checks disabled" |
 | `--krb-realm` / `--krb-user` | derived / `Administrator`, then `krbtgt` | Kerberos realm and principal used for the AS-REQ probes |
 | `--snmp-communities` | `public` | comma-separated SNMPv1/v2c community strings to try (read-only GetRequest for sysDescr) |
 | `--wg-config` | | WireGuard client configuration (wg-quick format) for an authenticated handshake check |
 | `--quic` | | also check QUIC / HTTP/3 on UDP 443 for every TLS target on port 443 |
 | `--no-aia` | | do not download missing intermediates from AIA caIssuers URLs (scans and file bundles) |
-| `--resolver` | system resolver | resolver for `dnssec:` targets (`host` or `host:port`) |
+| `--resolver` | system resolver | resolver for `dnssec:` targets and the CAA / TLSA lookups (`host` or `host:port`). Use a DNSSEC-validating resolver so the DNSSEC status of CAA/TLSA answers (AD bit) is meaningful |
 | `--sig-expiry-warn` / `--sig-expiry-crit` | `3` / `1` | soft and hard limits, in days, for DNSSEC signature (RRSIG) expiry |
 | `--protocol` | `auto` | `auto`, `tls` or `ssh`. `auto` uses SSH on 22/2222, STARTTLS on its known ports, and otherwise reads the server greeting |
 | `--starttls` | `auto` | `auto` picks by port: 21 ftp, 25/587/2525 smtp, 110 pop3, 119 nntp, 143 imap, 389 ldap, 3306 mysql, 3389 rdp, 4190 sieve, 5222 xmpp, 5269 xmpp-server, 5432 postgres. Otherwise `none` or one dialect |
@@ -383,6 +387,117 @@ StartTLS, the TLS probes are skipped.
 | Anonymous bind accepted; root DSE readable | info |
 | Active Directory: verify LDAP signing and channel binding are enforced. This can't be tested without credentials | info |
 
+## SQL Server and RadSec ratings
+
+**SQL Server (TDS, TCP 1433)**
+
+A PRELOGIN exchange reads the version and the server's encryption setting.
+With TDS 7.x, TLS runs inside TDS PRELOGIN packets: the scanner wraps them
+so the full TLS analysis works. A TLS-first handshake with ALPN `tds/8.0`
+checks for TDS 8.0 *strict* encryption (SQL Server 2022+). No login is sent.
+
+| Finding | Severity |
+|---|---|
+| Encryption not supported (ENCRYPT_NOT_SUP) | critical |
+| Encryption not forced: only the login packet is encrypted | high |
+| End-of-life version (2016 and older) | high |
+| Auto-generated `SSL_Self_Signed_Fallback` certificate | high |
+| SQL Server 2022+ without TDS 8.0 strict | low |
+| SQL Server 2017 (support ends October 2027) | low |
+| Encryption forced, or strict-only | ok |
+| TDS 8.0 available but not enforced | info |
+
+**RadSec (RADIUS over TLS, RFC 6614)**
+
+| Finding | Severity |
+|---|---|
+| No client certificate requested (mutual TLS is mandatory) | high |
+| TLS 1.1 or older accepted | medium |
+| Client certificate required (the accepted CA names are listed) | ok |
+| RADIUS/1.1 (ALPN `radius/1.1`, RFC 9765) supported | ok |
+| RADIUS/1.1 not supported: MD5 authenticators remain inside the tunnel | info |
+
+The scanner offers no client certificate and sends no RADIUS packet.
+
+## MongoDB and Redis ratings
+
+Both services can serve TLS and unencrypted connections on the same port.
+The scanner tries both, notes whether TLS requests a client certificate, and
+runs the full TLS analysis when TLS is offered.
+
+**MongoDB** (27017)
+
+The scanner sends the `isMaster`/`hello` handshake every driver sends (no
+authentication needed) to read the wire version. It then runs an
+unauthenticated `listDatabases`, keeping only whether it succeeded and the
+number of databases, never their names.
+
+| Finding | Severity |
+|---|---|
+| No authentication (listDatabases works anonymously) | critical |
+| No TLS | high |
+| End-of-life release (before 6.0) | high |
+| TLS optional (also accepts unencrypted connections) | medium |
+| 6.0 / 7.0 (end of life 2025 / 2026) | medium |
+| Authentication required; TLS required | ok |
+| Client certificates requested; wire compression offered | info |
+
+**Redis / Valkey** (6379, 6380)
+
+The scanner sends `PING`. Only when it answers `+PONG` without credentials
+is `INFO server` read, for the version. No keys are read.
+
+| Finding | Severity |
+|---|---|
+| No authentication (PING works, no client certificate) | critical |
+| No TLS | high |
+| Redis before 6.0 (no TLS/ACL, end of life) | high |
+| TLS optional (also accepts unencrypted connections) | medium |
+| No password, but a TLS client certificate is required | medium |
+| TLS without client certificates (`tls-auth-clients no`) | low |
+| Authentication required; TLS required | ok |
+| Protected mode (refuses remote clients: no password set) | info |
+
+## CAA and DANE ratings
+
+These checks run automatically for host-name targets (not IP addresses) on
+every service that serves a certificate: HTTPS, mail, LDAP, QUIC, SQL
+Server and the others. They use the `--resolver` resolver.
+
+**CAA (RFC 8659)**
+
+The scanner climbs from the host name towards the root to find the relevant
+CAA set. It maps the issuer of the served chain to the CA's CAA identifier
+(for example Let's Encrypt to `letsencrypt.org`, DigiCert to `digicert.com`,
+Google Trust Services to `pki.goog`) and checks `issue`, or `issuewild` for
+wildcard certificates.
+
+| Finding | Severity |
+|---|---|
+| CAA does not authorize the CA that issued the served certificate: renewal will fail there | medium |
+| Unknown critical tag (CAs must refuse to issue) | medium |
+| No CAA record: any CA may issue | low |
+| CAA authorizes the issuing CA | ok |
+| Issuer not recognised; no `iodef`; answer not DNSSEC-validated | info |
+
+**DANE / TLSA (RFC 6698, 7671, 7672)**
+
+The scanner queries `_port._tcp.host` and compares each record with the
+served chain:
+- end-entity usages (1, 3) against the leaf;
+- trust-anchor usages (0, 2) against the issuers;
+- selector 0/1 (full certificate / SPKI), matching type 0/1/2 (full /
+  SHA-256 / SHA-512).
+
+| Finding | Severity |
+|---|---|
+| No TLSA record matches the served chain: DANE clients refuse to connect | critical |
+| TLSA answer not DNSSEC-validated: DANE clients ignore it | high |
+| PKIX-TA/PKIX-EE usages on SMTP (unusable per RFC 7672) | medium |
+| No TLSA records on a mail port (25/465/587) | low |
+| A record matches | ok |
+| Stale non-matching records (normal during a rollover); full-data records | info |
+
 **Certificate chain**
 
 | Finding | Severity |
@@ -476,10 +591,6 @@ anyone who can reach it can make the host scan arbitrary targets.
 Not implemented yet. These are the crypto-bearing services where scanning
 pays off most:
 
-- **MSSQL (TDS) TLS (TCP 1433)**, **MongoDB / Redis TLS**, **RadSec (TCP 2083)**.
-- **DNS records that protect TLS**: CAA (restricts which CAs may issue),
-  DANE/TLSA for SMTP and HTTPS. The DNS client in `internal/dnsscan` makes
-  these straightforward next steps.
 - **PKI endpoints**: OCSP responder health, CRL freshness and expiry,
   Certificate Transparency monitoring for unexpected issuance (crt.sh).
 

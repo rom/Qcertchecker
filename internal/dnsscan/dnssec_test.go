@@ -66,7 +66,11 @@ func encodeRR(b *bytes.Buffer, rr RR) {
 type answerFunc func(name string, qtype, qclass uint16, rd bool) (rcode int, ra bool, answer, ns []RR)
 
 // fakeDNS serves UDP and TCP on the same port using answer.
-func fakeDNS(t *testing.T, answer answerFunc) string {
+func fakeDNS(t *testing.T, answer answerFunc) string { return fakeDNSWith(t, false, answer) }
+
+// fakeDNSWith is fakeDNS that sets the AD (authenticated data) flag when ad
+// is true, as a validating resolver does for signed answers.
+func fakeDNSWith(t *testing.T, ad bool, answer answerFunc) string {
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +100,9 @@ func fakeDNS(t *testing.T, answer answerFunc) string {
 		}
 		if ra {
 			f |= 0x0080
+		}
+		if ad {
+			f |= 0x0020
 		}
 		binary.Write(&b, binary.BigEndian, f)
 		binary.Write(&b, binary.BigEndian, []uint16{1, uint16(len(an)), uint16(len(ns)), 1})

@@ -3,6 +3,24 @@
 ## Unreleased
 
 ### Added
+- **CAA checks** for host-name targets: relevant CAA set (tree climbing),
+  whether it authorizes the CA that issued the served certificate
+  (`issue`/`issuewild`), unknown critical tags, `iodef`, DNSSEC status.
+- **DANE/TLSA checks**: `_port._tcp.host` TLSA records matched against
+  the served chain (all usages, selectors and matching types), DNSSEC
+  status, SMTP rules (RFC 7672), missing DANE on mail ports.
+- **MongoDB checks** (TCP 27017, `mongodb://`): required/optional TLS,
+  client-certificate request, release from the wire version, anonymous
+  listDatabases (count only); full TLS analysis when TLS is offered.
+- **Redis / Valkey checks** (TCP 6379/6380, `redis://`, `rediss://`):
+  required/optional TLS, client certificates, PING authentication,
+  protected mode, version via INFO only when no auth is needed.
+- **SQL Server checks** (TCP 1433, `mssql://`): PRELOGIN version and
+  encryption mode; TLS analysed inside TDS packets; TDS 8.0 strict probe;
+  flags unforced encryption, end-of-life versions and the fallback
+  certificate.
+- **RadSec checks** (TCP 2083, `radsec://`): client-certificate
+  requirement with accepted CAs, RADIUS/1.1 (ALPN) support, TLS ≥ 1.2.
 - **VNC checks** (TCP 5900–5903, `vnc://`): RFB version, security types
   and VeNCrypt subtypes, rated from no authentication to
   certificate-authenticated TLS. Never authenticates.

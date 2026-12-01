@@ -19,6 +19,8 @@ func sample() *model.ScanResult {
 	return &model.ScanResult{Tool: "qcertchecker", Version: "test", Started: time.Unix(0, 0).UTC(), Targets: []string{"example.com"},
 		Services: []model.ServiceResult{
 			{Host: "example.com", Port: 443, Protocol: "tls", Grade: "B", Duration: "1s",
+				CAA:      &model.CAAResult{Name: "example.com", Found: true, FoundAt: "example.com", Records: []model.CAARecord{{Tag: "issue", Value: "letsencrypt.org"}}},
+				DANE:     &model.DANEResult{Name: "_443._tcp.example.com", Records: []model.TLSARecord{{Usage: 3, Selector: 1, MatchingType: 1, Data: "abcdef", Matches: true}}},
 				Quantum:  &model.QuantumSummary{KeyExchange: model.QuantumHybrid, Authentication: model.QuantumVulnerable, Verdict: "ok"},
 				Findings: []model.Finding{{Severity: model.SevMedium, Category: "protocol", Title: "TLS 1.0 supported"}},
 				TLS: &model.TLSResult{Protocols: []model.ProtocolSupport{{Name: "TLS 1.0", Version: 0x0301, Supported: true}, {Name: "TLS 1.3", Version: 0x0304, Supported: true}},
@@ -44,6 +46,10 @@ func sample() *model.ScanResult {
 			{Host: "time.example.com", Port: 4460, Protocol: "nts", NTS: &model.NTSResult{NextProtocols: []string{"NTPv4"}, AEAD: "AEAD_AES_SIV_CMAC_256", Cookies: 8, CookieSize: 100}},
 			{Host: "vnc.example.com", Port: 5900, Protocol: "vnc", VNC: &model.VNCResult{Version: "3.8", Security: []model.VNCSecurity{{ID: 1, Name: "None", Rating: "no authentication"}}}},
 			{Host: "dc1.example.com", Port: 389, Protocol: "ldap", LDAP: &model.LDAPResult{RootDSE: true, Vendor: "Microsoft Active Directory", Versions: []string{"LDAPv3"}, DomainLevel: "Windows Server 2016"}},
+			{Host: "sql.example.com", Port: 1433, Protocol: "mssql", MSSQL: &model.MSSQLResult{Product: "SQL Server 2022", Version: "16.0.1000", Encryption: "required (ENCRYPT_REQ)", EncryptionCode: 3, TDS8: true}},
+			{Host: "radius.example.com", Port: 2083, Protocol: "radsec", RadSec: &model.RadSecResult{ClientCertRequested: true, AcceptableCAs: []string{"CN=RADIUS CA"}}},
+			{Host: "mongo.example.com", Port: 27017, Protocol: "mongodb", MongoDB: &model.MongoDBResult{Plaintext: true, Version: "7.0", MaxWireVersion: 21}},
+			{Host: "cache.example.com", Port: 6379, Protocol: "redis", Redis: &model.RedisResult{Plaintext: true, Server: "Valkey", Version: "8.0.1", Reply: "+PONG"}},
 			{Host: "bmc.example.com", Port: 623, Protocol: "ipmi", IPMI: &model.IPMIResult{IPMI20: true, AuthTypes: []string{"MD5"}, AnonymousLogin: true, Vendor: "Supermicro"}},
 		},
 		Files: []model.FileResult{{Name: "a.pem", Size: 10, Format: "PEM", Items: []model.CertInfo{cert}, Errors: []string{"bad block"}}},
@@ -64,7 +70,7 @@ func TestAllFormats(t *testing.T) {
 		switch f {
 		case "json":
 			var back model.ScanResult
-			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 15 {
+			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 19 {
 				t.Fatalf("json roundtrip: %v", err)
 			}
 		case "html":
@@ -74,7 +80,10 @@ func TestAllFormats(t *testing.T) {
 			if !strings.Contains(out, "X25519MLKEM768") || !strings.Contains(out, "mlkem768x25519-sha256") || !strings.Contains(out, "DNSSEC: example.com") || !strings.Contains(out, "NAT-T") || !strings.Contains(out, "RDP security negotiation") ||
 				!strings.Contains(out, "&lt;public&gt;") || !strings.Contains(out, "<h3>OpenVPN</h3>") || !strings.Contains(out, "AAAA&#43;bbb=") || !strings.Contains(out, "max_idle_timeout") ||
 				!strings.Contains(out, "<h3>NTS-KE</h3>") || !strings.Contains(out, "Supermicro") ||
-				!strings.Contains(out, "<h3>VNC</h3>") || !strings.Contains(out, "Microsoft Active Directory") {
+				!strings.Contains(out, "<h3>VNC</h3>") || !strings.Contains(out, "Microsoft Active Directory") ||
+				!strings.Contains(out, "SQL Server 2022") || !strings.Contains(out, "CN=RADIUS CA") ||
+				!strings.Contains(out, "<h3>MongoDB</h3>") || !strings.Contains(out, "<h3>Valkey</h3>") ||
+				!strings.Contains(out, "<h3>CAA</h3>") || !strings.Contains(out, "_443._tcp.example.com") {
 				t.Fatal("html missing content")
 			}
 		case "pdf":

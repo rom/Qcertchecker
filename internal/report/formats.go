@@ -252,6 +252,28 @@ func writeMarkdown(w io.Writer, r *model.ScanResult, lang string) error {
 		if d := s.LDAP; d != nil {
 			fmt.Fprintf(&b, l("**LDAP:** %s · versions %s · StartTLS %v · SASL %s · anonymous bind %s · domain level %s\n\n"), d.Vendor, strings.Join(d.Versions, ", "), d.StartTLS, strings.Join(d.SASLMechanisms, ", "), d.AnonymousBind, d.DomainLevel)
 		}
+		if m := s.MSSQL; m != nil {
+			fmt.Fprintf(&b, l("**SQL Server:** %s %s · encryption %s · TDS 8.0 %v · strict only %v\n\n"), m.Product, m.Version, l(m.Encryption), m.TDS8, m.StrictOnly)
+		}
+		if rs := s.RadSec; rs != nil {
+			fmt.Fprintf(&b, l("**RadSec:** client certificate required %v · RADIUS/1.1 %v · accepted CAs %s\n\n"), rs.ClientCertRequested, rs.RADIUS11, strings.Join(rs.AcceptableCAs, "; "))
+		}
+		if m := s.MongoDB; m != nil {
+			fmt.Fprintf(&b, l("**MongoDB:** version %s · TLS %v · unencrypted %v · client cert requested %v · auth required %s\n\n"), m.Version, m.TLS, m.Plaintext, m.ClientCertRequested, l(boolp(m.AuthRequired)))
+		}
+		if rd := s.Redis; rd != nil {
+			fmt.Fprintf(&b, l("**Redis:** %s %s · TLS %v · unencrypted %v · client cert requested %v · auth required %s\n\n"), rd.Server, rd.Version, rd.TLS, rd.Plaintext, rd.ClientCertRequested, l(boolp(rd.AuthRequired)))
+		}
+		if c := s.CAA; c != nil && c.Found {
+			var recs []string
+			for _, r := range c.Records {
+				recs = append(recs, r.Tag+" "+r.Value)
+			}
+			fmt.Fprintf(&b, l("**CAA** (at %s, DNSSEC %v): %s\n\n"), c.FoundAt, c.DNSSEC, strings.Join(recs, "; "))
+		}
+		if d := s.DANE; d != nil && len(d.Records) > 0 {
+			fmt.Fprintf(&b, l("**TLSA** %s (DNSSEC %v, matches %v)\n\n"), d.Name, d.DNSSEC, d.Matched)
+		}
 		if k := s.KRB; k != nil {
 			fmt.Fprintf(&b, l("**Kerberos:** realm %s · principal %s (%s) · clock skew %s\n\n| Etype | Supported | Strength |\n|---|---|---|\n"), k.Realm, k.Principal, k.PrincipalStatus, k.ClockSkew)
 			for _, e := range k.Etypes {

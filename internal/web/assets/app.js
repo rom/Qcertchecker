@@ -860,7 +860,7 @@
   }
 
   // ------------------------------------------------- RDP / IKE / DNS(SEC)
-  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard", nts: "NTS", ipmi: "IPMI", vnc: "VNC", ldap: "LDAP" };
+  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard", nts: "NTS", ipmi: "IPMI", vnc: "VNC", ldap: "LDAP", mssql: "SQL Server", radsec: "RadSec", mongodb: "MongoDB", redis: "Redis" };
   // UDP-only protocols: the card header shows "port/udp" so a QUIC card is
   // distinguishable from the TCP (TLS) card of the same host:port.
   const UDP_PROTOS = new Set(["quic", "wireguard", "ipmi"]);
@@ -1252,6 +1252,209 @@
       l.error ? el("p", { class: "error", text: _t("LDAP error: {err}", { err: l.error }) }) : null);
   }
 
+  // ------------------------------------------------------------ SQL Server
+  // encryptionCode: 0 ENCRYPT_OFF (login only), 1 ON, 2 NOT_SUP, 3 REQ
+  const MSSQL_ENC_CLS = { 0: "vs-orange", 1: "vs-ok", 2: "vs-bad", 3: "vs-ok" };
+  const MSSQL_ENC_TXT = { 0: N_("login only"), 1: N_("on"), 2: N_("not supported"), 3: N_("required") };
+  const mssqlWeak = (m) => !!m && (m.encryptionCode === 0 || m.encryptionCode === 2);
+  function mssqlEncPill(m) {
+    const c = m.encryptionCode;
+    return el("span", { class: "vstat " + (MSSQL_ENC_CLS[c] || "vs-na"), text: MSSQL_ENC_TXT[c] ? _t(MSSQL_ENC_TXT[c]) : (m.encryption || "—"), title: m.encryption || null });
+  }
+  function mssqlLife(m) {
+    if (!m.major) return null;
+    if (m.major <= 13) return { cls: "vs-bad", text: _t("end of life") };
+    if (m.major === 14) return { cls: "vs-warn", text: _t("nearing end of support") };
+    return null;
+  }
+  function mssqlProductPill(m) {
+    const l = mssqlLife(m);
+    return el("span", { class: "vstat " + (l ? l.cls : "vs-na"), text: m.product || ("SQL Server " + (m.version || "")), title: l ? l.text : null });
+  }
+  function mssqlBox(m) {
+    const g = el("div", { class: "kv-grid" });
+    const l = mssqlLife(m);
+    g.appendChild(kvCellNode(_t("Product"), m.product || m.major ? [m.product || String(m.major), l ? el("span", { class: "vstat " + l.cls, text: l.text }) : null] : el("span", { class: "v-unk", text: "—" })));
+    g.appendChild(textCell(_t("Version"), m.version, "mono"));
+    g.appendChild(kvCellNode(_t("Encryption"), mssqlEncPill(m), m.encryption || ""));
+    g.appendChild(kvCellNode(_t("TDS 8.0 (strict)"), m.strictOnly ? el("span", { class: "v-good", text: _t("strict (TDS 8.0) only") })
+      : el("span", { class: m.tds8 ? "v-good" : "", text: m.tds8 ? _t("accepted") : _t("no") }),
+    _t("TDS 8.0 starts with TLS before any TDS packet (Encrypt=Strict)")));
+    g.appendChild(boolCell("MARS", !!m.mars, { good: null, tip: _t("Multiple Active Result Sets") }));
+    g.appendChild(boolCell(_t("TLS analysed"), !!m.tlsScanned, { good: null }));
+    return sub("SQL Server", null, g,
+      m.encryptionCode === 0 ? el("p", { class: "note v-warn", text: _t("Only the login is encrypted; queries and results travel in clear text unless the client forces encryption.") }) : null,
+      m.encryptionCode === 2 ? el("p", { class: "note v-bad", text: _t("The server does not support encryption: logins and data travel in clear text.") }) : null,
+      el("p", { class: "note", text: _t("Only the PRELOGIN exchange is performed; the scanner never logs in.") }),
+      m.error ? el("p", { class: "error", text: _t("SQL Server error: {err}", { err: m.error }) }) : null);
+  }
+
+  // ------------------------------------------------------------ RadSec
+  function radsecBox(r) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell(_t("Client certificate required"), !!r.clientCertRequested, { good: true, tip: _t("RFC 6614 requires mutual TLS") }));
+    g.appendChild(kvCellNode("RADIUS/1.1", r.radius11 ? el("span", { class: "v-good", text: _t("yes") }) : el("span", { text: _t("no") }),
+      _t("ALPN radius/1.1 (RFC 9765) removes the MD5-based authenticators")));
+    const kv = kvList();
+    kv.add(_t("Accepted client CAs"), isArr(r.acceptableCas) ? el("ul", { class: "plain-list mono" }, r.acceptableCas.map((x) => el("li", { text: x }))) : null);
+    return sub("RadSec", null, g, kv,
+      !r.radius11 ? el("p", { class: "note", text: _t("MD5 authenticators remain inside the tunnel.") }) : null,
+      r.error ? el("p", { class: "error", text: _t("RadSec error: {err}", { err: r.error }) }) : null);
+  }
+
+  // ------------------------------------------------------- MongoDB / Redis
+  // dbTransport: tls false → no TLS (red); tls + plaintext → TLS optional
+  // (orange); tls only → TLS required (green).
+  function dbTransport(x) {
+    if (!x.tls) return { cls: "vs-bad", text: _t("no TLS") };
+    if (x.plaintext) return { cls: "vs-orange", text: _t("TLS optional") };
+    return { cls: "vs-ok", text: _t("TLS required") };
+  }
+  const dbPill = (o, tip) => el("span", { class: "vstat " + o.cls, text: o.text, title: tip || null });
+  // dbAuth: null when unknown.
+  function dbAuth(kind, x) {
+    if (kind === "mongodb") {
+      if (x.authRequired === false || x.plainAuthRequired === false) return { cls: "vs-bad", text: _t("no authentication") };
+      if (x.authRequired === true) return { cls: "vs-ok", text: _t("authentication required") };
+      return null;
+    }
+    if (x.authRequired === false) return { cls: x.clientCertRequested ? "vs-orange" : "vs-bad", text: _t("no authentication") };
+    if (x.authRequired === true) return { cls: "vs-ok", text: _t("authentication required") };
+    return null;
+  }
+  const dbNoAuth = (s) => (!!s.mongodb && (s.mongodb.authRequired === false || s.mongodb.plainAuthRequired === false)) ||
+    (!!s.redis && s.redis.authRequired === false && !s.redis.clientCertRequested);
+  const dbNoTls = (s) => [s.mongodb, s.redis].some((x) => !!x && (!x.tls || x.plaintext));
+  function dbLife(kind, version) {
+    const v = parseFloat(String(version || ""));
+    if (isNaN(v)) return null;
+    if (kind === "mongodb") {
+      if (v < 6) return { cls: "vs-bad", text: _t("end of life") };
+      if (v < 8) return { cls: "vs-orange", text: _t("nearing end of support") };
+      return null;
+    }
+    return Math.floor(v) < 6 ? { cls: "vs-bad", text: _t("end of life") } : null;
+  }
+  function authCell(o) {
+    return kvCellNode(_t("Authentication required"), o ? el("span", { class: "vstat " + o.cls, text: o.text }) : el("span", { class: "v-unk", text: "—" }));
+  }
+  function versionCell(kind, version) {
+    const l = dbLife(kind, version);
+    return kvCellNode(_t("Version"), version ? [el("span", { class: "mono", text: version + " " }), l ? dbPill(l) : null] : el("span", { class: "v-unk", text: "—" }));
+  }
+  function mongoBox(m) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(kvCellNode("TLS", dbPill(dbTransport(m))));
+    g.appendChild(boolCell(_t("Unencrypted connections accepted"), !!m.plaintext, { good: false }));
+    g.appendChild(boolCell(_t("Client certificate requested"), !!m.clientCertRequested, { good: null }));
+    g.appendChild(authCell(dbAuth("mongodb", m)));
+    if (m.plainAuthRequired === true || m.plainAuthRequired === false) g.appendChild(boolCell(_t("Authentication required (unencrypted)"), m.plainAuthRequired, { good: true }));
+    g.appendChild(versionCell("mongodb", m.version));
+    if (m.maxWireVersion) g.appendChild(textCell(_t("Wire version"), String(m.maxWireVersion), "mono"));
+    if (m.mongos) g.appendChild(boolCell("mongos", true, { good: null, tip: _t("Sharded cluster router") }));
+    if (m.databases) g.appendChild(textCell(_t("Databases visible without login"), fmtNum(m.databases), "v-bad"));
+    const kv = kvList();
+    kv.add(_t("Replica set"), m.replicaSet, "mono");
+    kv.add(_t("Compression"), isArr(m.compression) ? chips(m.compression) : null);
+    kv.add(_t("Authentication error"), m.authError, "mono wrap-any");
+    return sub("MongoDB", null, g, kv,
+      el("p", { class: "note", text: _t("Only the driver handshake and an anonymous listDatabases (outcome and count) are used; no data is read.") }),
+      m.error ? el("p", { class: "error", text: _t("MongoDB error: {err}", { err: m.error }) }) : null);
+  }
+  function redisBox(r) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(kvCellNode("TLS", dbPill(dbTransport(r))));
+    g.appendChild(boolCell(_t("Unencrypted connections accepted"), !!r.plaintext, { good: false }));
+    g.appendChild(boolCell(_t("Client certificate requested"), !!r.clientCertRequested, { good: null }));
+    g.appendChild(authCell(dbAuth("redis", r)));
+    g.appendChild(boolCell(_t("Protected mode"), !!r.protectedMode, { good: null, tip: _t("Without a password, only loopback clients may run commands") }));
+    g.appendChild(versionCell("redis", r.version));
+    if (r.mode) g.appendChild(textCell(_t("Mode"), r.mode));
+    const kv = kvList();
+    kv.add(_t("Reply"), r.reply, "mono wrap-any");
+    return sub(r.server || "Redis", null, g, kv,
+      el("p", { class: "note", text: _t("Only PING (and INFO server when no password is set) are sent; no keys are read.") }),
+      r.error ? el("p", { class: "error", text: _t("Redis error: {err}", { err: r.error }) }) : null);
+  }
+
+  // ------------------------------------------------------------ CAA / DANE
+  const errOnly = (o) => !!o && !!o.error && !o.found && !isArr(o.records);
+  const daneMismatch = (d) => !!d && isArr(d.records) && !d.matched;
+  const MAIL_PORTS = new Set([25, 465, 587]);
+  function caaBox(c, key) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell(_t("CAA record found"), !!c.found, { good: true, bad: "warn" }));
+    g.appendChild(textCell(_t("Found at"), c.foundAt, "mono"));
+    g.appendChild(boolCell("DNSSEC", !!c.dnssec, { good: c.dnssec ? true : null, tip: _t("The resolver validated the answer (AD bit)") }));
+    g.appendChild(kvCellNode(_t("Issuer allowed"), c.authorized === true ? el("span", { class: "v-good", text: _t("yes") })
+      : c.authorized === false ? el("span", { class: "v-bad", text: _t("no") }) : el("span", { class: "v-unk", text: "—" }),
+    _t("Whether the CAA set allows the CA that issued the served certificate")));
+    const kv = kvList();
+    kv.add(_t("Issuing CA domains"), isArr(c.issuerDomains) ? chips(c.issuerDomains) : null, null, _t("CAA identifiers of the CA that issued the served certificate"));
+    const out = [g, kv];
+    if (!c.found) out.push(el("p", { class: "note v-warn", text: _t("No CAA record — any CA may issue.") }));
+    if (isArr(c.records)) {
+      out.push(dataTable({
+        key: key + ":caa", rows: c.records, cls: "caa-tbl",
+        cols: [
+          { h: _t("Tag"), get: (r) => r.tag },
+          { h: _t("Value"), get: (r) => r.value },
+          { h: _t("Critical"), type: "bool", get: (r) => !!r.critical },
+        ],
+        row: (r) => el("tr", null, td(r.tag || "", "mono nowrap"), td(r.value || "", "mono wrap-cell"),
+          td(r.critical ? el("span", { class: "tag tag-active", text: _t("critical"), title: _t("Issuer critical flag: a CA that does not understand this tag must not issue") }) : "", "nowrap")),
+      }));
+    }
+    if (c.error) out.push(el("p", { class: "error", text: _t("CAA error: {err}", { err: c.error }) }));
+    return sub(["CAA ", c.name ? el("span", { class: "cnt mono", text: c.name }) : null], null, out);
+  }
+  const TLSA_USAGE = { 0: "PKIX-TA", 1: "PKIX-EE", 2: "DANE-TA", 3: "DANE-EE" };
+  const TLSA_SEL = { 0: N_("full certificate"), 1: "SPKI" };
+  const TLSA_MATCH = { 0: N_("full data"), 1: "SHA-256", 2: "SHA-512" };
+  function daneBox(d, key, port) {
+    const recs = d.records || [];
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell("DNSSEC", !!d.dnssec, recs.length ? { good: true, tip: _t("TLSA records are only meaningful when DNSSEC-signed") } : { good: null }));
+    if (recs.length) g.appendChild(boolCell(_t("Matches the served chain"), !!d.matched, { good: true }));
+    const kv = kvList();
+    kv.add(_t("Name"), d.name, "mono wrap-any");
+    const out = [g, kv];
+    if (!recs.length) out.push(el("p", { class: "note v-warn", text: _t("No TLSA records.") }));
+    else {
+      if (!d.dnssec) out.push(el("p", { class: "note v-bad", text: _t("The TLSA records are not DNSSEC-validated, so clients ignore them.") }));
+      out.push(dataTable({
+        key: key + ":tlsa", rows: recs, cls: "tlsa-tbl",
+        cols: [
+          { h: _t("Usage"), type: "num", get: (r) => r.usage },
+          { h: _t("Selector"), type: "num", get: (r) => r.selector },
+          { h: _t("Matching type"), type: "num", get: (r) => r.matchingType },
+          { h: _t("Data") },
+          { h: _t("Matches"), type: "bool", get: (r) => !!r.matches },
+        ],
+        row: (r) => {
+          const data = String(r.data || "");
+          return el("tr", { class: r.matches ? null : "row-bad" },
+            td(r.usage + (TLSA_USAGE[r.usage] ? " " + TLSA_USAGE[r.usage] : ""), "nowrap"),
+            td(r.selector + (TLSA_SEL[r.selector] ? " " + _t(TLSA_SEL[r.selector]) : ""), "nowrap"),
+            td(r.matchingType + (TLSA_MATCH[r.matchingType] ? " " + _t(TLSA_MATCH[r.matchingType]) : ""), "nowrap"),
+            td(data.length > 24 ? data.slice(0, 24) + "…" : data, "mono", data),
+            td(el("span", { class: "vstat " + (r.matches ? "vs-ok" : "vs-bad"), text: r.matches ? _t("matches") : _t("no match") }), "nowrap"));
+        },
+      }));
+    }
+    if (d.error) out.push(el("p", { class: "error", text: _t("DANE error: {err}", { err: d.error }) }));
+    return sub("DANE / TLSA", null, out);
+  }
+  function caaDaneNodes(s, key) {
+    const out = [];
+    if (s.caa) out.push(errOnly(s.caa) ? el("p", { class: "note dim-err", text: _t("CAA lookup failed: {err}", { err: s.caa.error }) }) : caaBox(s.caa, key));
+    if (s.dane) {
+      if (errOnly(s.dane)) out.push(el("p", { class: "note dim-err", text: _t("TLSA lookup failed: {err}", { err: s.dane.error }) }));
+      else if (isArr(s.dane.records) || MAIL_PORTS.has(s.port)) out.push(daneBox(s.dane, key, s.port));
+    }
+    return out;
+  }
+
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
   function ikeBox(k, key) {
     const g = el("div", { class: "kv-grid" });
@@ -1513,6 +1716,26 @@
         ? el("span", { class: "vstat vs-ok", text: "PSK", title: _t("yes — post-quantum mitigation") })
         : el("span", { class: "vstat vs-warn", text: _t("no PSK"), title: _t("A preshared key is WireGuard's only protection against a future quantum computer") }));
     }
+    if (s.caa && s.caa.authorized === false) meta.push(el("span", { class: "vstat vs-bad", text: "CAA ✗", title: _t("The CAA records do not allow the CA that issued the certificate") }));
+    if (s.dane && isArr(s.dane.records)) meta.push(s.dane.matched
+      ? el("span", { class: "vstat vs-ok", text: "DANE", title: _t("A TLSA record matches the served chain") })
+      : el("span", { class: "vstat vs-bad", text: _t("DANE mismatch"), title: _t("No TLSA record matches the served chain") }));
+    for (const [kind, x] of [["mongodb", s.mongodb], ["redis", s.redis]]) {
+      if (!x) continue;
+      if (kind === "redis" && x.server && x.server !== "Redis") meta.push(el("span", { class: "mono", text: x.server }));
+      const l = dbLife(kind, x.version);
+      if (x.version) meta.push(el("span", { class: "vstat " + (l ? l.cls : "vs-na"), text: x.version, title: l ? l.text : null }));
+      meta.push(dbPill(dbTransport(x)));
+      const a = dbAuth(kind, x);
+      if (a) meta.push(dbPill(a));
+    }
+    if (s.mssql) {
+      if (s.mssql.product || s.mssql.major) meta.push(mssqlProductPill(s.mssql));
+      meta.push(mssqlEncPill(s.mssql));
+      if (s.mssql.strictOnly) meta.push(el("span", { class: "vstat vs-ok", text: _t("strict (TDS 8.0) only") }));
+    }
+    if (s.radsec && !s.radsec.clientCertRequested) meta.push(el("span", { class: "vstat vs-bad", text: _t("no client certificate") }));
+    if (s.radsec && s.radsec.radius11) meta.push(el("span", { class: "tag tag-active", text: "RADIUS/1.1" }));
     if (s.ldap) {
       if (s.protocol !== "ldap") meta.push(protoPill("ldap"));
       if (s.protocol === "ldap" && !s.ldap.startTls) meta.push(el("span", { class: "vstat vs-bad", text: _t("no StartTLS") }));
@@ -1579,6 +1802,10 @@
       if (s.quic) body.appendChild(quicBox(s.quic, key));
       if (s.nts) body.appendChild(ntsBox(s.nts));
       if (s.ldap) body.appendChild(ldapBox(s.ldap));
+      if (s.mssql) body.appendChild(mssqlBox(s.mssql));
+      if (s.mongodb) body.appendChild(mongoBox(s.mongodb));
+      if (s.redis) body.appendChild(redisBox(s.redis));
+      if (s.radsec) body.appendChild(radsecBox(s.radsec));
       if (s.vnc) body.appendChild(vncBox(s.vnc, key));
       if (s.ipmi) body.appendChild(ipmiBox(s.ipmi));
       if (s.tls && isArr(s.tls.vulnerabilities)) {
@@ -1590,6 +1817,7 @@
       }
       if (s.tls) appendKids(body, tlsSection(s.tls, key));
       if (s.ssh) appendKids(body, sshSection(s.ssh, key));
+      appendKids(body, caaDaneNodes(s, key));
       d.appendChild(body);
     };
     if (d.open) build();
@@ -1741,6 +1969,33 @@
         const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
         const n = svcs.filter(pr).length;
         add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.caa)) {
+        const na = (s) => !!s.caa && s.caa.authorized === false, nc = (s) => !!s.caa && s.caa.found === false && !s.caa.error;
+        const n1 = svcs.filter(na).length, n2 = svcs.filter(nc).length;
+        add({ id: "caa-unauth", n: n1, label: N_("CAA not authorizing issuer"), tip: N_("Services whose certificate was issued by a CA the domain's CAA records do not allow"), cls: n1 ? "stat-bad" : "stat-good", svc: na });
+        add({ id: "caa-none", n: n2, label: N_("No CAA"), tip: N_("Host names without CAA records: any CA may issue certificates for them"), cls: n2 ? "stat-warn" : "stat-good", svc: nc });
+      }
+      if (svcs.some((s) => s.dane && isArr(s.dane.records))) {
+        const pr = (s) => daneMismatch(s.dane);
+        const n = svcs.filter(pr).length;
+        add({ id: "dane-mismatch", n, label: N_("DANE mismatch"), tip: N_("Services whose TLSA records do not match the served certificate chain"), cls: n ? "stat-bad" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.mongodb || s.redis)) {
+        const n1 = svcs.filter(dbNoAuth).length, n2 = svcs.filter(dbNoTls).length;
+        const hard = svcs.some((s) => [s.mongodb, s.redis].some((x) => !!x && !x.tls));
+        add({ id: "db-noauth", n: n1, label: N_("Databases without authentication"), tip: N_("MongoDB / Redis servers that answer without credentials"), cls: n1 ? "stat-bad" : "stat-good", svc: dbNoAuth });
+        add({ id: "db-notls", n: n2, label: N_("Databases without required TLS"), tip: N_("MongoDB / Redis servers that accept unencrypted connections"), cls: n2 ? (hard ? "stat-bad" : "stat-warn") : "stat-good", svc: dbNoTls });
+      }
+      if (svcs.some((s) => s.mssql)) {
+        const pr = (s) => mssqlWeak(s.mssql);
+        const n = svcs.filter(pr).length;
+        add({ id: "mssql-noenc", n, label: N_("SQL Server without forced encryption"), tip: N_("SQL Server instances that only encrypt the login or do not support encryption"), cls: n ? "stat-bad" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.radsec)) {
+        const pr = (s) => !!s.radsec && !s.radsec.clientCertRequested;
+        const n = svcs.filter(pr).length;
+        add({ id: "radsec-nocert", n, label: N_("RadSec without client cert"), tip: N_("RadSec servers that do not request a client certificate (RFC 6614 requires mutual TLS)"), cls: n ? "stat-bad" : "stat-good", svc: pr });
       }
       if (svcs.some((s) => s.vnc)) {
         const pr = (s) => vncWeak(s.vnc);
@@ -2246,7 +2501,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.vncldap", "ref.mssqlradsec", "ref.mongoredis", "ref.caadane", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -2285,8 +2540,8 @@
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
     "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
-    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap"];
+    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "check-vnc", "check-ldap", "check-mssql", "check-radsec", "check-mongodb", "check-redis", "check-caa", "check-dane", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "caa", "dane"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {

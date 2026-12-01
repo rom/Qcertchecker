@@ -377,7 +377,7 @@ button.stat.active { box-shadow: 0 0 0 2px var(--accent); border-color: var(--ac
 .svc[open] > summary::before { transform: rotate(90deg); }
 .svc-body { padding: 0 14px 14px; min-width: 0; }
 .svc-title { min-width: 0; flex: 1; }
-.svc-name { font-family: var(--mono); font-size: .92rem; font-weight: 600; word-break: break-all; }
+.svc-name { font-family: var(--mono); font-size: .92rem; font-weight: 600; overflow-wrap: anywhere; }
 .svc-service { color: var(--accent-2); }
 .svc-meta { font-size: .76rem; color: var(--text-dim); margin-top: 2px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .svc-meta .error { font-weight: 600; }
@@ -488,6 +488,11 @@ pre.sysdescr { margin: 0; font-family: var(--mono); font-size: .74rem; white-spa
 .vstat.mono { font-family: var(--mono); font-weight: 600; }
 .kv dd.wrap-any { word-break: break-all; font-family: var(--mono); font-size: .78rem; }
 textarea.secret { font-size: .78rem; }
+.tbl td.wrap-cell { word-break: break-all; min-width: 120px; }
+.note.dim-err { color: var(--text-dim); font-size: .76rem; }
+ul.plain-list { margin: 0; padding: 0; list-style: none; }
+ul.plain-list li { word-break: break-all; padding: 1px 0; }
+ul.plain-list.mono { font-family: var(--mono); font-size: .76rem; }
 
 /* change tracking / cache */
 .badge.chg { font-weight: 700; }
@@ -609,8 +614,10 @@ th.sorted .sort-ind { opacity: 1; color: var(--accent); }
 .kv dd { margin: 0; word-break: break-word; min-width: 0; }
 .kv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr)); gap: 6px; margin: 6px 0 12px; }
 .kv-cell { display: flex; justify-content: space-between; gap: 8px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 6px; padding: 4px 9px; font-size: .78rem; min-width: 0; }
-.kv-cell .k { color: var(--text-dim); }
-.kv-cell .v { font-weight: 600; text-align: right; word-break: break-word; min-width: 0; }
+.kv-cell .k { color: var(--text-dim); min-width: min-content; }
+/* Labels and values wrap only between words, so short values like "no" and
+   words in labels never split; values are capped at 65% of the cell. */
+.kv-cell .v { font-weight: 600; text-align: right; flex: 0 1 auto; max-width: 65%; overflow-wrap: break-word; }
 .v-good { color: var(--green); }
 .v-bad { color: var(--red); }
 .v-warn { color: var(--orange); }
@@ -715,3 +722,4 @@ ul.plain li { word-break: break-word; }
   .summary .stat .l { font-size: .62rem; overflow-wrap: anywhere; }
   .summary.grades { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+.kv-cell .v .pill, .kv-cell .v [class^="vs-"], .kv-cell .v [class*=" vs-"] { white-space: normal; text-align: center; }

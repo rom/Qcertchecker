@@ -27,6 +27,16 @@ func AssessTLS(s *model.ServiceResult) {
 	if s.LDAP != nil {
 		f = append(f, ldapFindings(s.LDAP, true)...)
 	}
+	if s.MSSQL != nil {
+		f = append(f, mssqlFindings(s.MSSQL, s.TLS)...)
+	}
+	if s.RadSec != nil {
+		f = append(f, radsecFindings(s.RadSec, s.TLS)...)
+	}
+	if s.MongoDB != nil || s.Redis != nil {
+		f = append(f, databaseFindings(s)...)
+	}
+	f = append(f, caaDANEFindings(s)...)
 	add := func(sev model.Severity, cat, title, detail string) {
 		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
 	}

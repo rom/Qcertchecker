@@ -606,6 +606,12 @@ type ServiceResult struct {
 	IPMI      *IPMIResult      `json:"ipmi,omitempty"`
 	VNC       *VNCResult       `json:"vnc,omitempty"`
 	LDAP      *LDAPResult      `json:"ldap,omitempty"`
+	MSSQL     *MSSQLResult     `json:"mssql,omitempty"`
+	RadSec    *RadSecResult    `json:"radsec,omitempty"`
+	MongoDB   *MongoDBResult   `json:"mongodb,omitempty"`
+	Redis     *RedisResult     `json:"redis,omitempty"`
+	CAA       *CAAResult       `json:"caa,omitempty"`
+	DANE      *DANEResult      `json:"dane,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`
@@ -912,4 +918,99 @@ type LDAPResult struct {
 	DNSHostName     string   `json:"dnsHostName,omitempty"`
 	AnonymousBind   string   `json:"anonymousBind,omitempty"` // "accepted" or the result code
 	Error           string   `json:"error,omitempty"`
+}
+
+// MSSQLResult is SQL Server's PRELOGIN answer (TLS details are in TLS).
+type MSSQLResult struct {
+	Version        string `json:"version,omitempty"`
+	Product        string `json:"product,omitempty"`
+	Major          int    `json:"major,omitempty"`
+	Encryption     string `json:"encryption,omitempty"`
+	EncryptionCode int    `json:"encryptionCode"`
+	MARS           bool   `json:"mars,omitempty"`
+	TDS8           bool   `json:"tds8,omitempty"`       // TLS-first TDS 8.0 (strict) accepted
+	StrictOnly     bool   `json:"strictOnly,omitempty"` // no clear-text PRELOGIN: strict encryption enforced
+	TLSScanned     bool   `json:"tlsScanned,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// RadSecResult is a RADIUS/TLS (RFC 6614) check; TLS details are in TLS.
+type RadSecResult struct {
+	ClientCertRequested bool     `json:"clientCertRequested"`
+	AcceptableCAs       []string `json:"acceptableCas,omitempty"`
+	RADIUS11            bool     `json:"radius11,omitempty"` // ALPN radius/1.1 (RFC 9765)
+	Error               string   `json:"error,omitempty"`
+}
+
+// MongoDBResult is a MongoDB transport and access check.
+type MongoDBResult struct {
+	TLS                 bool     `json:"tls"`       // TLS handshake accepted
+	Plaintext           bool     `json:"plaintext"` // unencrypted connections accepted
+	ClientCertRequested bool     `json:"clientCertRequested,omitempty"`
+	MaxWireVersion      int      `json:"maxWireVersion,omitempty"`
+	Version             string   `json:"version,omitempty"` // release estimated from the wire version
+	ReplicaSet          string   `json:"replicaSet,omitempty"`
+	Mongos              bool     `json:"mongos,omitempty"`
+	Compression         []string `json:"compression,omitempty"`
+	// AuthRequired: listDatabases refused without credentials (over TLS
+	// when TLS works, else unencrypted). PlainAuthRequired is the same over
+	// an unencrypted connection.
+	AuthRequired      *bool  `json:"authRequired,omitempty"`
+	PlainAuthRequired *bool  `json:"plainAuthRequired,omitempty"`
+	AuthError         string `json:"authError,omitempty"`
+	Databases         int    `json:"databases,omitempty"` // count only, when readable without auth
+	Error             string `json:"error,omitempty"`
+}
+
+// RedisResult is a Redis / Valkey transport and access check.
+type RedisResult struct {
+	TLS                 bool   `json:"tls"`
+	Plaintext           bool   `json:"plaintext"`
+	ClientCertRequested bool   `json:"clientCertRequested,omitempty"`
+	AuthRequired        *bool  `json:"authRequired,omitempty"`
+	ProtectedMode       bool   `json:"protectedMode,omitempty"`
+	Server              string `json:"server,omitempty"` // Redis or Valkey
+	Version             string `json:"version,omitempty"`
+	Mode                string `json:"mode,omitempty"` // standalone, cluster, sentinel
+	Reply               string `json:"reply,omitempty"`
+	Error               string `json:"error,omitempty"`
+}
+
+// CAAResult is the relevant CAA record set (RFC 8659) of a host name.
+type CAAResult struct {
+	Name    string      `json:"name"`
+	Found   bool        `json:"found"`
+	FoundAt string      `json:"foundAt,omitempty"` // the name that holds the set (tree climbing)
+	DNSSEC  bool        `json:"dnssec,omitempty"`  // resolver set AD
+	Records []CAARecord `json:"records,omitempty"`
+	// IssuerDomains are the CAA identifiers of the CA that issued the
+	// served certificate; Authorized says whether the set allows it.
+	IssuerDomains []string `json:"issuerDomains,omitempty"`
+	Authorized    *bool    `json:"authorized,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
+// CAARecord is one CAA property.
+type CAARecord struct {
+	Critical bool   `json:"critical,omitempty"`
+	Tag      string `json:"tag"`
+	Value    string `json:"value"`
+}
+
+// DANEResult is the TLSA record set (RFC 6698) of a TLS endpoint.
+type DANEResult struct {
+	Name    string       `json:"name"`
+	DNSSEC  bool         `json:"dnssec,omitempty"`
+	Records []TLSARecord `json:"records,omitempty"`
+	Matched bool         `json:"matched,omitempty"` // at least one record matches the served chain
+	Error   string       `json:"error,omitempty"`
+}
+
+// TLSARecord is one TLSA record and whether it matches.
+type TLSARecord struct {
+	Usage        int    `json:"usage"`
+	Selector     int    `json:"selector"`
+	MatchingType int    `json:"matchingType"`
+	Data         string `json:"data"`
+	Matches      bool   `json:"matches"`
 }

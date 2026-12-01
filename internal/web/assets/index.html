@@ -55,6 +55,10 @@
             <li><code>nts://time.example.com</code> — NTS key establishment (NTS-KE) on TCP 4460</li>
             <li><code>ipmi://bmc.example.com</code> — IPMI (BMC) on UDP 623</li>
             <li><code>vnc://desk.example.com</code> — VNC (RFB) on TCP 5900</li>
+            <li><code>mssql://db.example.com</code> — SQL Server (TDS) on TCP 1433</li>
+            <li><code>radsec://radius.example.org</code> — RadSec (RADIUS over TLS) on TCP 2083</li>
+            <li><code>mongodb://db.example.com</code> — MongoDB on TCP 27017</li>
+            <li><code>redis://cache.example.com</code> (TCP 6379), <code>rediss://cache.example.com:6380</code> — Redis / Valkey</li>
             <li><code>quic://www.example.com</code> or <code>h3://www.example.com</code> — QUIC / HTTP/3 on UDP 443; <code>doq://dns.example.com</code> — DNS over QUIC on UDP 853</li>
           </ul>
 
@@ -150,8 +154,15 @@
               <label class="check" for="check-ipmi"><input id="check-ipmi" type="checkbox" value="ipmi" checked><span>IPMI</span></label>
               <label class="check" for="check-vnc"><input id="check-vnc" type="checkbox" value="vnc" checked><span>VNC</span></label>
               <label class="check" for="check-ldap"><input id="check-ldap" type="checkbox" value="ldap" checked><span>LDAP</span></label>
+              <label class="check" for="check-mssql"><input id="check-mssql" type="checkbox" value="mssql" checked><span>SQL Server</span></label>
+              <label class="check" for="check-radsec"><input id="check-radsec" type="checkbox" value="radsec" checked><span>RadSec</span></label>
+              <label class="check" for="check-mongodb"><input id="check-mongodb" type="checkbox" value="mongodb" checked><span>MongoDB</span></label>
+              <label class="check" for="check-redis"><input id="check-redis" type="checkbox" value="redis" checked><span>Redis / Valkey</span></label>
+              <label class="check" for="check-caa"><input id="check-caa" type="checkbox" value="caa" checked><span>CAA</span></label>
+              <label class="check" for="check-dane"><input id="check-dane" type="checkbox" value="dane" checked><span>DANE / TLSA</span></label>
             </div>
             <p class="hint">Disabled services are skipped (their ports report “disabled”).</p>
+            <p class="hint">CAA and TLSA records are looked up through the system resolver; use a DNSSEC-validating resolver so the DNSSEC status is meaningful.</p>
             <label class="check" for="quic-443">
               <input id="quic-443" type="checkbox" title="Probe UDP 443 next to every TLS target on TCP 443">
               <span>Also check QUIC / HTTP/3 on UDP 443</span>

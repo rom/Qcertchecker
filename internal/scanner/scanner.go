@@ -21,11 +21,15 @@ import (
 	"github.com/rom/qcertchecker/internal/krbscan"
 	"github.com/rom/qcertchecker/internal/ldapscan"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/mongoscan"
+	"github.com/rom/qcertchecker/internal/mssqlscan"
 	"github.com/rom/qcertchecker/internal/ntsscan"
 	"github.com/rom/qcertchecker/internal/ovpnscan"
 	"github.com/rom/qcertchecker/internal/portspec"
 	"github.com/rom/qcertchecker/internal/quicscan"
+	"github.com/rom/qcertchecker/internal/radsecscan"
 	"github.com/rom/qcertchecker/internal/rdpscan"
+	"github.com/rom/qcertchecker/internal/redisscan"
 	"github.com/rom/qcertchecker/internal/smbscan"
 	"github.com/rom/qcertchecker/internal/snmpscan"
 	"github.com/rom/qcertchecker/internal/sshscan"
@@ -98,7 +102,7 @@ type Job struct {
 }
 
 // Checks lists the check families that can be enabled or disabled.
-var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mail"}
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "caa", "dane", "mail"}
 
 func (c Config) enabled(check string) bool {
 	for _, d := range c.Disable {
@@ -451,6 +455,12 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 			proto = "ipmi"
 		case j.Port >= 5900 && j.Port <= 5903:
 			proto = "vnc"
+		case j.Port == 1433:
+			proto = "mssql"
+		case j.Port >= 27017 && j.Port <= 27019:
+			proto = "mongodb"
+		case j.Port == 6379 || j.Port == 6380:
+			proto = "redis"
 		case starttls != "":
 			proto = "tls"
 		default:
@@ -477,6 +487,14 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		r.Protocol, r.Error = family, family+" checks disabled"
 		log(r.Error)
 		return r
+	}
+	if certBearing(proto) {
+		dnsRecordChecks(ctx, cfg, j, &r, log)
+		defer func() {
+			if r.TLS == nil || len(r.TLS.Chains) == 0 {
+				r.CAA, r.DANE = nil, nil // only meaningful next to a certificate
+			}
+		}()
 	}
 	switch proto {
 	case "ike":
@@ -525,6 +543,12 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		return scanQUIC(ctx, cfg, j, r, dialHost, ip, log)
 	case "nts":
 		return scanNTS(ctx, cfg, j, r, dialHost, ip, log)
+	case "mssql":
+		return scanMSSQL(ctx, cfg, j, r, dialHost, ip, log)
+	case "mongodb", "redis":
+		return scanDatabase(ctx, cfg, j, r, dialHost, ip, proto, log)
+	case "radsec":
+		return scanRadSec(ctx, cfg, j, r, dialHost, ip, log)
 	case "vnc":
 		r.Protocol, r.Service = "vnc", "vnc"
 		log("VNC security types")
@@ -654,6 +678,13 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		log("TLS scan via STARTTLS " + starttls)
 	} else {
 		log("TLS scan")
+	}
+	if j.Port == 2083 && starttls == "" && cfg.enabled("radsec") {
+		// cPanel also uses 2083: treat it as RadSec only if it behaves
+		// like one (client certificate requested or RADIUS/1.1).
+		if rr := radsecProbe(ctx, cfg, j, dialHost, log); rr != nil && (rr.ClientCertRequested || rr.RADIUS11) {
+			return scanRadSecWith(ctx, cfg, j, r, dialHost, ip, rr, log)
+		}
 	}
 	ldapPort := starttls == "ldap" || j.Port == 636 || j.Port == 3269
 	if ldapPort && cfg.enabled("ldap") {
@@ -830,6 +861,14 @@ func schemeTarget(spec string) (host, realm string, port int, proto string, ok b
 		proto, port, rest = "ipmi", 623, spec[7:]
 	case strings.HasPrefix(l, "vnc://"):
 		proto, port, rest = "vnc", 5900, spec[6:]
+	case strings.HasPrefix(l, "mssql://"), strings.HasPrefix(l, "sqlserver://"):
+		proto, port, rest = "mssql", 1433, spec[strings.Index(spec, "://")+3:]
+	case strings.HasPrefix(l, "radsec://"):
+		proto, port, rest = "radsec", 2083, spec[9:]
+	case strings.HasPrefix(l, "mongodb://"):
+		proto, port, rest = "mongodb", 27017, spec[10:]
+	case strings.HasPrefix(l, "redis://"), strings.HasPrefix(l, "rediss://"), strings.HasPrefix(l, "valkey://"):
+		proto, port, rest = "redis", 6379, spec[strings.Index(spec, "://")+3:]
 	default:
 		return "", "", 0, "", false
 	}
@@ -1029,4 +1068,202 @@ func scanNTS(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dial
 	AssessTLS(&r)
 	log("done, grade " + r.Grade)
 	return r
+}
+
+func sniFor(cfg Config, host string) string {
+	if cfg.SNI == "" && net.ParseIP(host) == nil {
+		return host
+	}
+	return cfg.SNI
+}
+
+// scanMSSQL reads SQL Server's PRELOGIN answer and scans its TLS, which
+// travels inside TDS packets (TDS 7.x) or directly (TDS 8.0 strict).
+func scanMSSQL(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dialHost, ip string, log func(string)) model.ServiceResult {
+	r.Protocol, r.Service = "mssql", "mssql (TDS)"
+	sni := sniFor(cfg, j.Host)
+	o := mssqlscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, SNI: sni}
+	log("SQL Server PRELOGIN")
+	ms, err := mssqlscan.Scan(ctx, dialHost, j.Port, o)
+	if err != nil {
+		r.Error = err.Error()
+		if isConnErr(err) {
+			r.Protocol = "closed"
+		}
+		return r
+	}
+	r.MSSQL = ms
+	if !cfg.enabled("tls") || ms.EncryptionCode == mssqlscan.EncryptNotSup {
+		AssessMSSQLOnly(&r)
+		return r
+	}
+	topts := tlsscan.Options{SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe, NoHTTP: true, FetchAIA: !cfg.NoAIA,
+		ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, Now: cfg.Now, Log: log}
+	if ms.StrictOnly {
+		log("TLS scan (TDS 8.0, ALPN " + mssqlscan.ALPN8 + ")")
+		topts.ALPN, topts.Dial = []string{mssqlscan.ALPN8}, cfg.Dial
+	} else {
+		log("TLS scan through TDS PRELOGIN packets")
+		topts.Dial = mssqlscan.Dialer(dialHost, j.Port, o)
+	}
+	res, err := tlsscan.New(j.Host, ip, j.Port, topts).Scan(ctx)
+	if err != nil && (res == nil || len(res.Chains) == 0) {
+		ms.Error = "TLS: " + err.Error()
+		AssessMSSQLOnly(&r)
+		return r
+	}
+	ms.TLSScanned = true
+	tlsscan.SortSuites(res.CipherSuites)
+	r.TLS = res
+	AssessTLS(&r)
+	log("done, grade " + r.Grade)
+	return r
+}
+
+func radsecProbe(ctx context.Context, cfg Config, j Job, dialHost string, log func(string)) *model.RadSecResult {
+	log("RadSec client-certificate and RADIUS/1.1 probes")
+	rr, err := radsecscan.Scan(ctx, dialHost, j.Port, radsecscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, SNI: sniFor(cfg, j.Host)})
+	if err != nil {
+		log("RadSec: " + err.Error())
+		return nil
+	}
+	return rr
+}
+
+func scanRadSec(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dialHost, ip string, log func(string)) model.ServiceResult {
+	rr := radsecProbe(ctx, cfg, j, dialHost, log)
+	if rr == nil {
+		rr = &model.RadSecResult{Error: "TLS handshake failed"}
+	}
+	return scanRadSecWith(ctx, cfg, j, r, dialHost, ip, rr, log)
+}
+
+func scanRadSecWith(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dialHost, ip string, rr *model.RadSecResult, log func(string)) model.ServiceResult {
+	r.Protocol, r.Service, r.RadSec = "radsec", "radsec (RADIUS/TLS)", rr
+	if !cfg.enabled("tls") {
+		AssessRadSecOnly(&r)
+		return r
+	}
+	log("TLS scan")
+	res, err := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: sniFor(cfg, j.Host), Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
+		NoHTTP: true, FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, Now: cfg.Now, Log: log, Dial: cfg.Dial}).Scan(ctx)
+	if err != nil && (res == nil || len(res.Chains) == 0) {
+		r.Error = err.Error()
+		if isConnErr(err) && rr.Error != "" {
+			r.Protocol = "closed"
+			r.RadSec = nil
+			return r
+		}
+		AssessRadSecOnly(&r)
+		return r
+	}
+	tlsscan.SortSuites(res.CipherSuites)
+	r.TLS = res
+	AssessTLS(&r)
+	log("done, grade " + r.Grade)
+	return r
+}
+
+// scanDatabase checks MongoDB or Redis: TLS and unencrypted access,
+// authentication, and the full TLS analysis when TLS is offered.
+func scanDatabase(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dialHost, ip, kind string, log func(string)) model.ServiceResult {
+	r.Protocol = kind
+	sni := sniFor(cfg, j.Host)
+	var tlsOn bool
+	var err error
+	switch kind {
+	case "mongodb":
+		r.Service = "mongodb"
+		log("MongoDB TLS, handshake and authentication probes")
+		var res *model.MongoDBResult
+		res, err = mongoscan.Scan(ctx, dialHost, j.Port, mongoscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, SNI: sni})
+		if err == nil {
+			r.MongoDB, tlsOn = res, res.TLS
+		}
+	case "redis":
+		r.Service = "redis"
+		log("Redis TLS, PING and authentication probes")
+		var res *model.RedisResult
+		res, err = redisscan.Scan(ctx, dialHost, j.Port, redisscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, SNI: sni})
+		if err == nil {
+			r.Redis, tlsOn = res, res.TLS
+		}
+	}
+	if err != nil {
+		r.Error = err.Error()
+		if isConnErr(err) && !strings.Contains(err.Error(), "not a ") {
+			r.Protocol = "closed"
+		}
+		return r
+	}
+	if !tlsOn || !cfg.enabled("tls") {
+		AssessDatabaseOnly(&r)
+		return r
+	}
+	log("TLS scan")
+	res, err := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: sni, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe, NoHTTP: true,
+		FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, Now: cfg.Now, Log: log, Dial: cfg.Dial}).Scan(ctx)
+	if err != nil && (res == nil || len(res.Chains) == 0) {
+		r.Error = "TLS: " + err.Error()
+		AssessDatabaseOnly(&r)
+		return r
+	}
+	tlsscan.SortSuites(res.CipherSuites)
+	r.TLS = res
+	AssessTLS(&r)
+	log("done, grade " + r.Grade)
+	return r
+}
+
+// certBearing reports whether a protocol can serve an X.509 certificate.
+func certBearing(proto string) bool {
+	switch proto {
+	case "ssh", "dns", "dnssec", "ike", "smb", "kerberos", "snmp", "wireguard", "ipmi", "vnc":
+		return false
+	}
+	return true
+}
+
+var (
+	caaMu    sync.Mutex
+	caaCache = map[string]*model.CAAResult{}
+)
+
+// dnsRecordChecks looks up the CAA set of the host name and the TLSA
+// records of host:port (skipped for IP-address targets).
+func dnsRecordChecks(ctx context.Context, cfg Config, j Job, r *model.ServiceResult, log func(string)) {
+	if net.ParseIP(j.Host) != nil || !strings.Contains(j.Host, ".") {
+		return
+	}
+	o := dnsscan.Options{Timeout: cfg.Timeout, Resolver: cfg.Resolver, Dial: cfg.Dial}
+	if o.Timeout > 5*time.Second {
+		o.Timeout = 5 * time.Second
+	}
+	if cfg.enabled("caa") {
+		key := cfg.Resolver + "|" + strings.ToLower(j.Host)
+		caaMu.Lock()
+		c, ok := caaCache[key]
+		caaMu.Unlock()
+		if !ok {
+			log("CAA lookup")
+			var err error
+			if c, err = dnsscan.LookupCAA(ctx, j.Host, o); err != nil {
+				c = &model.CAAResult{Name: j.Host, Error: err.Error()}
+			}
+			caaMu.Lock()
+			caaCache[key] = c
+			caaMu.Unlock()
+		}
+		cp := *c
+		cp.Records = append([]model.CAARecord(nil), c.Records...)
+		r.CAA = &cp
+	}
+	if cfg.enabled("dane") {
+		log("TLSA lookup")
+		d, err := dnsscan.LookupTLSA(ctx, j.Host, j.Port, o)
+		if err != nil {
+			d = &model.DANEResult{Error: err.Error()}
+		}
+		r.DANE = d
+	}
 }

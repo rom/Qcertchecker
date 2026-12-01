@@ -2,6 +2,15 @@ package scanner
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -302,5 +311,115 @@ func TestVNCLDAPAssess(t *testing.T) {
 	ok := ldapFindings(&model.LDAPResult{RootDSE: true, StartTLS: true, AnonymousBind: "strongerAuthRequired (8)"}, true)
 	if !strings.Contains(findingTitles(ok), "Clear-text simple binds refused") || strings.Contains(findingTitles(ok), "without StartTLS") {
 		t.Error(findingTitles(ok))
+	}
+}
+
+func TestMSSQLRadSecAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"mssql://db.example", "sqlserver://db2.example:14330", "db3.example:1433", "radsec://radius.example"}})
+	if err != nil || len(jobs) != 4 || jobs[0].Proto != "mssql" || jobs[1].Port != 14330 || jobs[3].Proto != "radsec" || jobs[3].Port != 2083 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	m := model.ServiceResult{MSSQL: &model.MSSQLResult{Product: "SQL Server 2014", Version: "12.0.6024", Major: 12, EncryptionCode: 0}}
+	AssessMSSQLOnly(&m)
+	titles := findingTitles(m.Findings)
+	for _, w := range []string{"does not force encryption", "End-of-life SQL Server"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	tr := &model.TLSResult{Chains: [][]model.CertInfo{{{Subject: "CN=SSL_Self_Signed_Fallback"}}}}
+	if !strings.Contains(findingTitles(mssqlFindings(&model.MSSQLResult{EncryptionCode: 3, Major: 16, TDS8: true}, tr)), "fallback certificate") {
+		t.Error("fallback cert not flagged")
+	}
+	rs := model.ServiceResult{RadSec: &model.RadSecResult{}}
+	AssessRadSecOnly(&rs)
+	titles = findingTitles(rs.Findings)
+	if !strings.Contains(titles, "does not request a client certificate") || !strings.Contains(titles, "RADIUS/1.1 not supported") {
+		t.Error(titles)
+	}
+}
+
+func TestMongoRedisAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"mongodb://db.example", "redis://cache.example", "rediss://cache2.example:6380", "db2.example:27017", "c3.example:6380"}})
+	if err != nil || len(jobs) != 5 || jobs[0].Proto != "mongodb" || jobs[1].Proto != "redis" || jobs[2].Port != 6380 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	f := false
+	m := model.ServiceResult{MongoDB: &model.MongoDBResult{Plaintext: true, MaxWireVersion: 13, Version: "5.0", AuthRequired: &f, Databases: 4}}
+	AssessDatabaseOnly(&m)
+	titles := findingTitles(m.Findings)
+	for _, w := range []string{"MongoDB without authentication", "MongoDB without TLS", "End-of-life MongoDB version (5.0)"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	if m.Grade != "F" {
+		t.Errorf("open MongoDB graded %s", m.Grade)
+	}
+	tr := true
+	rd := model.ServiceResult{Redis: &model.RedisResult{TLS: true, Plaintext: true, AuthRequired: &tr, Server: "Redis", Version: "5.0.7", Reply: "-NOAUTH Authentication required."}}
+	AssessDatabaseOnly(&rd)
+	titles = findingTitles(rd.Findings)
+	for _, w := range []string{"Redis requires authentication", "also accepts unencrypted", "without client certificates", "Redis 5.0.7 is end of life"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+}
+
+func pemChain(t *testing.T, caOrg string, wildcard bool) ([]model.CertInfo, *x509.Certificate) {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caTpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{Organization: []string{caOrg}, CommonName: caOrg + " R1"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	caDER, _ := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &k.PublicKey, k)
+	ca, _ := x509.ParseCertificate(caDER)
+	name := "mail.example.com"
+	if wildcard {
+		name = "*.example.com"
+	}
+	lk, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafDER, _ := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}, ca, &lk.PublicKey, k)
+	leaf, _ := x509.ParseCertificate(leafDER)
+	p := func(der []byte) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	}
+	return []model.CertInfo{{PEM: p(leafDER)}, {PEM: p(caDER), ChainIndex: 1}}, leaf
+}
+
+func TestCAADANEFindings(t *testing.T) {
+	chain, leaf := pemChain(t, "Let's Encrypt", false)
+	s := model.ServiceResult{Port: 25, TLS: &model.TLSResult{Chains: [][]model.CertInfo{chain}},
+		CAA:  &model.CAAResult{Name: "mail.example.com", Found: true, FoundAt: "example.com", Records: []model.CAARecord{{Tag: "issue", Value: "digicert.com"}}},
+		DANE: &model.DANEResult{Name: "_25._tcp.mail.example.com", Records: []model.TLSARecord{{Usage: 3, Selector: 1, MatchingType: 1, Data: strings.Repeat("00", 32)}, {Usage: 1, Selector: 1, MatchingType: 1, Data: "ab"}}}}
+	titles := findingTitles(caaDANEFindings(&s))
+	for _, w := range []string{"CAA does not authorize the issuing CA", "No CAA iodef", "not DNSSEC-validated", "TLSA records do not match", "PKIX-TA/PKIX-EE TLSA usage on SMTP"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	if s.CAA.Authorized == nil || *s.CAA.Authorized || s.CAA.IssuerDomains[0] != "letsencrypt.org" {
+		t.Errorf("caa %+v", s.CAA)
+	}
+
+	spki := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+	ok := model.ServiceResult{Port: 443, TLS: &model.TLSResult{Chains: [][]model.CertInfo{chain}},
+		CAA:  &model.CAAResult{Name: "mail.example.com", Found: true, FoundAt: "example.com", DNSSEC: true, Records: []model.CAARecord{{Tag: "issue", Value: "letsencrypt.org"}, {Tag: "iodef", Value: "mailto:x@example.com"}}},
+		DANE: &model.DANEResult{DNSSEC: true, Records: []model.TLSARecord{{Usage: 3, Selector: 1, MatchingType: 1, Data: hex.EncodeToString(spki[:])}}}}
+	titles = findingTitles(caaDANEFindings(&ok))
+	if !strings.Contains(titles, "CAA authorizes the issuing CA") || !strings.Contains(titles, "TLSA record matches") || strings.Contains(titles, "not DNSSEC") {
+		t.Error(titles)
+	}
+	none := model.ServiceResult{Port: 25, TLS: &model.TLSResult{Chains: [][]model.CertInfo{chain}}, CAA: &model.CAAResult{Name: "x.example"}, DANE: &model.DANEResult{}}
+	titles = findingTitles(caaDANEFindings(&none))
+	if !strings.Contains(titles, "No CAA record") || !strings.Contains(titles, "No DANE TLSA records") {
+		t.Error(titles)
+	}
+	wc, _ := pemChain(t, "Let's Encrypt", true)
+	w := model.ServiceResult{Port: 443, TLS: &model.TLSResult{Chains: [][]model.CertInfo{wc}},
+		CAA: &model.CAAResult{Name: "example.com", Found: true, FoundAt: "example.com", Records: []model.CAARecord{{Tag: "issue", Value: "letsencrypt.org"}, {Tag: "issuewild", Value: ";"}}}}
+	if !strings.Contains(findingTitles(caaDANEFindings(&w)), "does not authorize") {
+		t.Error("issuewild ; not applied to a wildcard certificate")
 	}
 }

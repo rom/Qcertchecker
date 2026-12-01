@@ -195,6 +195,52 @@ Switch these off with `--disable vnc,ldap`.
   - It reminds you to verify LDAP signing and channel binding, which
     can't be tested without credentials.
 
+### SQL Server and RadSec
+Switch these off with `--disable mssql,radsec`.
+- **SQL Server** (TCP 1433, or `mssql://host`):
+  - PRELOGIN reveals the version and whether encryption is not supported,
+    login-only or forced.
+  - TLS is analysed through the TDS packets it travels in, and TDS 8.0
+    *strict* (TLS-first) support is tested.
+  - Flags unforced encryption, end-of-life versions and the auto-generated
+    fallback certificate.
+- **RadSec** (RADIUS over TLS, TCP 2083, or `radsec://host`):
+  - Full TLS analysis.
+  - Checks that a client certificate is required (and lists the accepted
+    CAs) and whether RADIUS/1.1 (RFC 9765) is supported.
+
+### Mail server with DANE and CAA (via a validating resolver)
+qcertchecker --resolver 9.9.9.9 mx:example.com
+
+# MongoDB and Redis
+Switch these off with `--disable mongodb,redis`.
+- **MongoDB** (TCP 27017, or `mongodb://host`):
+  - Checks whether the port requires TLS, offers it optionally, or only
+    speaks clear text, and whether TLS asks for client certificates. The
+    full TLS analysis runs when TLS is offered.
+  - The driver handshake gives the release.
+  - An anonymous `listDatabases` shows whether authentication is
+    enforced. Only the outcome and the count are kept.
+- **Redis / Valkey** (TCP 6379/6380, or `redis://host`, `rediss://host`):
+  - The same TLS, unencrypted and client-certificate checks.
+  - `PING` shows whether a password is required, or whether the server is
+    in protected mode. Without auth, `INFO server` gives the version. No
+    keys are read.
+
+### CAA and DANE
+For host-name targets, every certificate-bearing service is also checked
+against DNS. Switch these checks off with `--disable caa,dane`.
+- **CAA:** finds the relevant CAA set (RFC 8659 tree climbing) and checks
+  that it authorizes the CA that issued the served certificate (`issue`,
+  or `issuewild` for wildcards). Also flags a missing CAA, unknown critical
+  tags, no `iodef`, and answers that aren't DNSSEC-validated.
+- **DANE/TLSA:** looks up `_port._tcp.host` and matches every record
+  against the served chain. Flags TLSA that doesn't match (DANE clients
+  refuse to connect), TLSA without DNSSEC, PKIX usages on SMTP, and
+  missing DANE on mail ports.
+- Use `--resolver` with a validating resolver so the DNSSEC status is
+  meaningful.
+
 ### Intermediate certificates
 Served chains and uploaded bundles are both analysed:
 - **Missing intermediates** are detected and, like browsers do, fetched
@@ -370,6 +416,15 @@ qcertchecker --wg-config test-peer.conf wireguard://vpn.example.com
 qcertchecker vnc://desk01.example
 qcertchecker -p 389,636,3268 dc1.corp.example
 
+# Mail server with DANE and CAA (via a validating resolver)
+qcertchecker --resolver 9.9.9.9 mx:example.com
+
+# MongoDB and Redis
+qcertchecker mongodb://db01.example redis://cache01.example:6380
+
+# SQL Server and a RADIUS/TLS server
+qcertchecker mssql://db01.corp.example radsec://radius.example.org
+
 # Time server (NTS) and a server's BMC
 qcertchecker nts://time.cloudflare.com ipmi://bmc01.mgmt.example
 
@@ -447,6 +502,10 @@ internal/ntsscan      NTS-KE (RFC 8915) request/response over TLS 1.3
 internal/ipmiscan     IPMI Get Channel Authentication Capabilities (RMCP, UDP 623)
 internal/vncscan      VNC (RFB) version and security types, VeNCrypt subtypes
 internal/ldapscan     LDAP root DSE and anonymous bind (minimal BER client)
+internal/mssqlscan    SQL Server PRELOGIN, TLS wrapped in TDS packets, TDS 8.0 probe
+internal/radsecscan   RadSec client-certificate requirement and RADIUS/1.1 (ALPN)
+internal/mongoscan    MongoDB wire protocol (OP_QUERY/OP_MSG, minimal BSON): TLS, hello, auth
+internal/redisscan    Redis/Valkey RESP: TLS, client certificates, PING/INFO
 internal/xcrypto      BLAKE2s, HMAC-BLAKE2s, ChaCha20-Poly1305 (not in the Go standard library)
 internal/chaincheck   chain analysis: missing intermediates (AIA), intermediate problems
 internal/i18n         translation catalogs (English, Swedish)

@@ -1,15 +1,20 @@
 package scanner
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/rom/qcertchecker/internal/certinfo"
+	"github.com/rom/qcertchecker/internal/dnsscan"
 	"github.com/rom/qcertchecker/internal/ldapscan"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/mssqlscan"
 	"github.com/rom/qcertchecker/internal/vncscan"
 )
 
@@ -701,4 +706,289 @@ func ldapFindings(r *model.LDAPResult, tlsOK bool) []model.Finding {
 func AssessLDAPOnly(s *model.ServiceResult) {
 	s.Quantum = &model.QuantumSummary{Verdict: "Without TLS, LDAP traffic has no cryptographic protection at all."}
 	finishGraded(s, ldapFindings(s.LDAP, false), nil, nil)
+}
+
+func mssqlFindings(r *model.MSSQLResult, t *model.TLSResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "mssql", Title: title, Detail: detail})
+	}
+	switch {
+	case r.StrictOnly:
+		add(model.SevOK, "SQL Server enforces strict (TDS 8.0) encryption", "Connections start with TLS, like HTTPS; the PRELOGIN and login are never sent in clear text.")
+	case r.EncryptionCode == mssqlscan.EncryptNotSup:
+		add(model.SevCritical, "SQL Server does not support encryption", "Logins (passwords) and all data travel in clear text. Install a certificate and enable encryption.")
+	case r.EncryptionCode == mssqlscan.EncryptOff:
+		add(model.SevHigh, "SQL Server does not force encryption", "Unless a client asks for encryption, only the login packet is encrypted and all query data travels in clear text. Set 'Force Encryption' (or Force Strict Encryption on SQL Server 2022+).")
+	case r.EncryptionCode == mssqlscan.EncryptReq:
+		add(model.SevOK, "SQL Server forces encryption", "Every connection is encrypted (ENCRYPT_REQ).")
+	}
+	if !r.StrictOnly && r.TDS8 {
+		add(model.SevInfo, "TDS 8.0 strict encryption available", "Clients can use Encrypt=Strict; enable 'Force Strict Encryption' once all clients support it.")
+	} else if !r.TDS8 && r.Major >= 16 {
+		add(model.SevLow, "TDS 8.0 strict encryption not available", "SQL Server 2022+ supports TLS-first connections (Encrypt=Strict), which also allow TLS 1.3.")
+	}
+	switch {
+	case r.Major > 0 && r.Major <= 13:
+		add(model.SevHigh, "End-of-life SQL Server version", r.Product+" ("+r.Version+") no longer receives security updates.")
+	case r.Major == 14:
+		add(model.SevLow, "SQL Server 2017 nearing end of support", "Extended support ends in October 2027.")
+	}
+	if t != nil {
+		for _, ch := range t.Chains {
+			if len(ch) > 0 && strings.Contains(ch[0].Subject, "SSL_Self_Signed_Fallback") {
+				add(model.SevHigh, "SQL Server uses its auto-generated fallback certificate", "No certificate is configured, so SQL Server made a self-signed one at start-up. Clients cannot authenticate the server (TrustServerCertificate=true is then common), enabling man-in-the-middle attacks.")
+				break
+			}
+		}
+	}
+	return f
+}
+
+// AssessMSSQLOnly grades a SQL Server whose TLS could not be analysed.
+func AssessMSSQLOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "SQL Server's TLS (Schannel) has no post-quantum key exchange yet."}
+	finishGraded(s, mssqlFindings(s.MSSQL, nil), nil, nil)
+}
+
+func radsecFindings(r *model.RadSecResult, t *model.TLSResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "radsec", Title: title, Detail: detail})
+	}
+	if r.ClientCertRequested {
+		detail := "Mutual TLS as RFC 6614 requires."
+		if len(r.AcceptableCAs) > 0 {
+			detail += " Accepted client-certificate CAs: " + strings.Join(r.AcceptableCAs, "; ") + "."
+		}
+		add(model.SevOK, "RadSec requires a client certificate", detail)
+	} else if r.Error == "" {
+		add(model.SevHigh, "RadSec does not request a client certificate", "RFC 6614 requires mutual authentication; without it any TLS client can reach the RADIUS service (unless TLS-PSK is used).")
+	}
+	if r.RADIUS11 {
+		add(model.SevOK, "RADIUS/1.1 supported", "ALPN radius/1.1 (RFC 9765) removes the MD5-based authenticators and shared-secret obfuscation inside the TLS tunnel.")
+	} else {
+		add(model.SevInfo, "RADIUS/1.1 not supported", "Inside the tunnel RADIUS still uses MD5-based authenticators; RFC 9765 (ALPN radius/1.1) removes them.")
+	}
+	if t != nil {
+		for _, p := range t.Protocols {
+			if p.Supported && p.Version < 0x0303 {
+				add(model.SevMedium, "RadSec accepts "+p.Name, "RADIUS/TLS implementations must use TLS 1.2 or later (RFC 9765 / RFC 6614bis).")
+			}
+		}
+	}
+	if r.Error != "" {
+		add(model.SevMedium, "RadSec probe incomplete", r.Error)
+	}
+	return f
+}
+
+// AssessRadSecOnly grades a RadSec server whose TLS could not be analysed.
+func AssessRadSecOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "RadSec's protection is its TLS; its key exchange could not be determined."}
+	finishGraded(s, radsecFindings(s.RadSec, nil), nil, nil)
+}
+
+// databaseFindings rates MongoDB / Redis transport security and access.
+func databaseFindings(s *model.ServiceResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, cat, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
+	}
+	if m := s.MongoDB; m != nil {
+		if m.AuthRequired != nil && !*m.AuthRequired || m.PlainAuthRequired != nil && !*m.PlainAuthRequired {
+			add(model.SevCritical, "mongodb", "MongoDB without authentication", fmt.Sprintf("An unauthenticated client could list the databases (%d). Enable access control (security.authorization: enabled) and create users.", m.Databases))
+		} else if m.AuthRequired != nil {
+			add(model.SevOK, "mongodb", "MongoDB requires authentication", "listDatabases was refused without credentials ("+m.AuthError+").")
+		}
+		switch {
+		case !m.TLS:
+			add(model.SevHigh, "mongodb", "MongoDB without TLS", "Queries and documents travel in clear text (SCRAM protects the password itself, not the session). Set net.tls.mode: requireTLS.")
+		case m.Plaintext:
+			add(model.SevMedium, "mongodb", "MongoDB also accepts unencrypted connections", "TLS is offered but not required (allowTLS/preferTLS). Set net.tls.mode: requireTLS.")
+		default:
+			add(model.SevOK, "mongodb", "MongoDB requires TLS", "Unencrypted connections are refused.")
+		}
+		if m.ClientCertRequested {
+			add(model.SevInfo, "mongodb", "MongoDB requests client certificates", "X.509 client authentication / tls.CAFile is configured.")
+		}
+		switch v := m.MaxWireVersion; {
+		case v > 0 && v < 17:
+			add(model.SevHigh, "mongodb", "End-of-life MongoDB version ("+m.Version+")", "Releases before 6.0 no longer receive security fixes.")
+		case v >= 17 && v < 25:
+			add(model.SevMedium, "mongodb", "Outdated MongoDB version ("+m.Version+")", "MongoDB 6.0 reached end of life in July 2025 and 7.0 in August 2026; upgrade to 8.0.")
+		}
+		if len(m.Compression) > 0 {
+			add(model.SevInfo, "mongodb", "Wire compression offered", strings.Join(m.Compression, ", ")+": compression of TLS traffic that mixes secrets with attacker-influenced data can leak them (CRIME-style).")
+		}
+	}
+	if rd := s.Redis; rd != nil {
+		name := "Redis"
+		if rd.Server == "Valkey" {
+			name = "Valkey"
+		}
+		switch {
+		case rd.AuthRequired != nil && !*rd.AuthRequired && !rd.ClientCertRequested:
+			add(model.SevCritical, "redis", name+" without authentication", "PING succeeded without credentials: anyone who can reach the port can read and modify all data (and often execute code via CONFIG/MODULE). Set requirepass or ACL users, and bind to private interfaces.")
+		case rd.AuthRequired != nil && !*rd.AuthRequired:
+			add(model.SevMedium, "redis", name+" without a password (client certificate required)", "Access is controlled only by the TLS client certificate; add ACL users for defence in depth.")
+		case rd.AuthRequired != nil:
+			add(model.SevOK, "redis", name+" requires authentication", rd.Reply)
+		}
+		if rd.ProtectedMode {
+			add(model.SevInfo, "redis", name+" in protected mode", "The server refuses remote clients because no password is set; it is not usable remotely, but enabling remote access without a password would expose it.")
+		}
+		switch {
+		case !rd.TLS:
+			add(model.SevHigh, "redis", name+" without TLS", "AUTH passwords and all data travel in clear text. Configure tls-port and disable the plain port (port 0).")
+		case rd.Plaintext:
+			add(model.SevMedium, "redis", name+" also accepts unencrypted connections", "Disable the plain port (port 0) so only TLS is used.")
+		default:
+			add(model.SevOK, "redis", name+" requires TLS", "Unencrypted connections are refused.")
+		}
+		if rd.TLS && !rd.ClientCertRequested {
+			add(model.SevLow, "redis", name+" TLS without client certificates", "tls-auth-clients is off; clients are authenticated only by password.")
+		}
+		if rd.Version != "" {
+			if major, _ := strconv.Atoi(strings.SplitN(rd.Version, ".", 2)[0]); rd.Server == "Redis" && major > 0 && major < 6 {
+				add(model.SevHigh, "redis", "Redis "+rd.Version+" is end of life", "Redis before 6.0 has no TLS or ACL support and no security fixes.")
+			}
+		}
+	}
+	return f
+}
+
+// AssessDatabaseOnly grades MongoDB / Redis without a TLS analysis.
+func AssessDatabaseOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "Without TLS the connection has no cryptographic protection."}
+	finishGraded(s, databaseFindings(s), nil, nil)
+}
+
+// servedChain parses the first served chain of a TLS result.
+func servedChain(t *model.TLSResult) []*x509.Certificate {
+	if t == nil || len(t.Chains) == 0 {
+		return nil
+	}
+	var out []*x509.Certificate
+	for _, ci := range t.Chains[0] {
+		blk, _ := pem.Decode([]byte(ci.PEM))
+		if blk == nil {
+			return out
+		}
+		c, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			return out
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func isMailPort(p int) bool { return p == 25 || p == 465 || p == 587 }
+
+// caaDANEFindings rates the CAA and TLSA records next to a served chain.
+func caaDANEFindings(s *model.ServiceResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, cat, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
+	}
+	chain := servedChain(s.TLS)
+	if c := s.CAA; c != nil && c.Error == "" && len(chain) > 0 {
+		if !c.Found {
+			add(model.SevLow, "caa", "No CAA record", "Any public CA may issue certificates for "+c.Name+". Publish CAA records (RFC 8659) naming the CAs you use, e.g. 0 issue \"letsencrypt.org\".")
+		} else {
+			leaf := chain[0]
+			wildcard := false
+			for _, n := range leaf.DNSNames {
+				if strings.HasPrefix(n, "*.") {
+					wildcard = true
+				}
+			}
+			c.IssuerDomains = dnsscan.CADomains(chain)
+			var recs []string
+			hasIodef, unknownCrit := false, ""
+			for _, r := range c.Records {
+				recs = append(recs, fmt.Sprintf("%s %q", r.Tag, r.Value))
+				switch r.Tag {
+				case "iodef":
+					hasIodef = true
+				case "issue", "issuewild", "issuemail", "issuevmc", "contactemail", "contactphone":
+				default:
+					if r.Critical {
+						unknownCrit = r.Tag
+					}
+				}
+			}
+			if len(c.IssuerDomains) == 0 {
+				add(model.SevInfo, "caa", "CAA present; issuing CA not recognised", "Could not map the issuer to a CAA identifier. Records at "+c.FoundAt+": "+strings.Join(recs, "; ")+".")
+			} else {
+				ok := dnsscan.CAAAuthorizes(c, c.IssuerDomains, wildcard)
+				c.Authorized = &ok
+				if ok {
+					add(model.SevOK, "caa", "CAA authorizes the issuing CA", c.IssuerDomains[0]+" is allowed at "+c.FoundAt+".")
+				} else {
+					what := "issue"
+					if wildcard {
+						what = "issue/issuewild"
+					}
+					add(model.SevMedium, "caa", "CAA does not authorize the issuing CA", "The certificate comes from "+c.IssuerDomains[0]+", but the "+what+" records at "+c.FoundAt+" ("+strings.Join(recs, "; ")+") do not allow it: renewal at this CA will fail. Add the CA or move to an allowed one.")
+				}
+			}
+			if unknownCrit != "" {
+				add(model.SevMedium, "caa", "CAA has an unknown critical tag ("+unknownCrit+")", "CAs must refuse to issue when they do not understand a critical property.")
+			}
+			if !hasIodef {
+				add(model.SevInfo, "caa", "No CAA iodef contact", "An iodef record tells CAs where to report refused or suspicious requests.")
+			}
+			if !c.DNSSEC {
+				add(model.SevInfo, "caa", "CAA records not DNSSEC-validated", "The resolver did not authenticate the CAA answer (zone unsigned, or resolver not validating); a spoofed answer could hide them.")
+			}
+		}
+	}
+	if d := s.DANE; d != nil && d.Error == "" && len(chain) > 0 {
+		if len(d.Records) == 0 {
+			if isMailPort(s.Port) {
+				add(model.SevLow, "dane", "No DANE TLSA records", "Without DANE (RFC 7672), sending mail servers cannot authenticate this MX and fall back to unauthenticated TLS. Publish "+d.Name+" TLSA 3 1 1 <SPKI SHA-256> in a DNSSEC-signed zone (or use MTA-STS).")
+			}
+		} else {
+			dnsscan.MatchTLSA(d, chain)
+			var desc []string
+			for _, r := range d.Records {
+				desc = append(desc, fmt.Sprintf("%d %d %d (%s)", r.Usage, r.Selector, r.MatchingType, dnsscan.UsageName(r.Usage)))
+			}
+			switch {
+			case !d.Matched:
+				add(model.SevCritical, "dane", "TLSA records do not match the served certificate", "No record at "+d.Name+" ("+strings.Join(desc, ", ")+") matches the chain: DANE-validating clients (e.g. Postfix, Exim) refuse to connect. Update the TLSA records before or together with certificate changes.")
+			default:
+				add(model.SevOK, "dane", "TLSA record matches the served certificate", strings.Join(desc, ", "))
+				stale := 0
+				for _, r := range d.Records {
+					if !r.Matches {
+						stale++
+					}
+				}
+				if stale > 0 {
+					add(model.SevInfo, "dane", fmt.Sprintf("%d TLSA record(s) do not match", stale), "Fine during a key rollover; remove them afterwards.")
+				}
+			}
+			if !d.DNSSEC {
+				add(model.SevHigh, "dane", "TLSA records not DNSSEC-validated", "DANE clients ignore TLSA records that are not DNSSEC-authenticated. Sign the zone (or check that the resolver validates).")
+			}
+			if isMailPort(s.Port) {
+				for _, r := range d.Records {
+					if r.Usage == 0 || r.Usage == 1 {
+						add(model.SevMedium, "dane", "PKIX-TA/PKIX-EE TLSA usage on SMTP", "RFC 7672 §3.1.3: SMTP clients treat usages 0 and 1 as unusable; use DANE-EE (3) or DANE-TA (2).")
+						break
+					}
+				}
+			}
+			for _, r := range d.Records {
+				if r.MatchingType == 0 {
+					add(model.SevInfo, "dane", "TLSA record with full data (matching type 0)", "Prefer SHA-256 (3 1 1): shorter and survives re-issuance with the same key.")
+					break
+				}
+			}
+		}
+	}
+	return f
 }
