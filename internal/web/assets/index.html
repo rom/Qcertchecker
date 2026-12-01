@@ -37,12 +37,18 @@
         <h2>New scan</h2>
         <form id="scan-form" autocomplete="off">
           <label for="targets">Targets</label>
-          <textarea id="targets" rows="5" required title="One target per line or comma separated: host, host:port, IP, CIDR, mx:domain" placeholder="example.com&#10;example.com:8443&#10;ssh.example.org:22&#10;10.0.0.0/30&#10;mx:example.com"></textarea>
-          <p class="hint">One per line or comma separated: host, host:port, IPv4/IPv6, CIDR. <code>mx:example.com</code> scans the domain's mail servers on port 25 with STARTTLS and checks MTA-STS / TLS-RPT.</p>
+          <textarea id="targets" rows="5" required title="One target per line or comma separated: host, host:port, IP, CIDR, mx:domain, ike://host, dnssec:zone[@resolver]" placeholder="example.com&#10;ssh.example.org:22&#10;10.0.0.0/30&#10;mx:example.com&#10;ike://vpn.example.com&#10;dnssec:example.com"></textarea>
+          <p class="hint">One per line or comma separated: host, host:port, IPv4/IPv6, CIDR. Special forms:</p>
+          <ul class="hint target-forms">
+            <li><code>mx:example.com</code> — the domain's mail servers on port 25 with STARTTLS, plus MTA-STS / TLS-RPT</li>
+            <li><code>ike://vpn.example.com</code> — IKE / IPsec on UDP 500 + 4500</li>
+            <li><code>dnssec:example.com</code> — DNSSEC zone check via the system resolver; <code>dnssec:example.com@9.9.9.9</code> via a given resolver</li>
+            <li><code>ns1.example.com:53</code> — DNS server checks</li>
+          </ul>
 
           <label for="ports">Ports</label>
           <input id="ports" type="text" placeholder="443,22" title="Ports to probe for targets without an explicit port: a list, 'common' or 'tls'">
-          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports · 'tls' = every known TLS/STARTTLS/SSH port (~45)</p>
+          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports · 'tls' = TLS/STARTTLS/SSH ports (~45) · 'all' = every known port including UDP 500/4500 and 53</p>
 
           <div class="grid2">
             <div>
@@ -111,6 +117,19 @@
             </div>
             <p class="hint field-error hidden" id="expiry-msg" role="alert"></p>
             <p class="hint">Soft limit (warning) and hard limit (critical); expired certificates are always critical.</p>
+          </fieldset>
+
+          <fieldset class="fset checks">
+            <legend>Checks</legend>
+            <div class="check-grid">
+              <label class="check" for="check-tls"><input id="check-tls" type="checkbox" value="tls" checked><span>TLS</span></label>
+              <label class="check" for="check-ssh"><input id="check-ssh" type="checkbox" value="ssh" checked><span>SSH</span></label>
+              <label class="check" for="check-rdp"><input id="check-rdp" type="checkbox" value="rdp" checked><span>RDP</span></label>
+              <label class="check" for="check-ike"><input id="check-ike" type="checkbox" value="ike" checked><span>IKE / IPsec</span></label>
+              <label class="check" for="check-dns"><input id="check-dns" type="checkbox" value="dns" checked><span>DNS / DNSSEC</span></label>
+              <label class="check" for="check-mail"><input id="check-mail" type="checkbox" value="mail" checked><span>Mail policy (MTA-STS)</span></label>
+            </div>
+            <p class="hint">Disabled services are skipped (their ports report “disabled”).</p>
           </fieldset>
 
           <label class="check" for="safe">
@@ -317,6 +336,31 @@
             <li><strong>TLS version intolerance</strong>: the server fails on ClientHellos offering a newer version instead of negotiating down.</li>
             <li><strong>GREASE / extension intolerance</strong>: the server rejects unknown values (RFC 8701), which breaks future extensions.</li>
             <li><strong>Terrapin</strong> (CVE-2023-48795, SSH): prefix truncation with ChaCha20-Poly1305 or CBC-EtM unless strict KEX is enabled.</li>
+          </ul>
+        </section>
+
+        <section class="panel">
+          <h2>RDP, IKE / IPsec, DNS</h2>
+          <h3>RDP</h3>
+          <ul>
+            <li><strong>Standard RDP security</strong> uses RC4 without server authentication, so a man-in-the-middle can read and alter the session. Accept only TLS-based security.</li>
+            <li><strong>NLA (CredSSP)</strong> should be required: users authenticate before a session is created, which removes pre-authentication attack surface such as <strong>BlueKeep</strong> (CVE-2019-0708).</li>
+            <li>RDP over TLS is graded like any TLS service (protocols, ciphers, certificate).</li>
+          </ul>
+          <h3>IKE / IPsec</h3>
+          <ul>
+            <li><strong>IKEv1</strong> is deprecated (RFC 9395); use IKEv2 only.</li>
+            <li><strong>Aggressive mode with PSK</strong> sends a hash an attacker can crack offline to recover the pre-shared key.</li>
+            <li>Avoid DES, 3DES, MD5, SHA-1 and DH groups 1, 2, 5, 22, 23, 24. Prefer AES-GCM, SHA-2 PRFs and groups 19, 20 or 31.</li>
+            <li>Post-quantum: ML-KEM as an additional key exchange (RFC 9370, with the RFC 9242 intermediate exchange).</li>
+          </ul>
+          <h3>DNS / DNSSEC</h3>
+          <ul>
+            <li><strong>Open resolvers</strong> answer recursive queries for anyone and are abused for amplification DDoS.</li>
+            <li>Algorithms (RFC 8624): RSAMD5, DSA and ECC-GOST must not be used; RSASHA1 is not recommended; prefer <code>ECDSAP256SHA256</code> (13) or <code>ED25519</code> (15). DS records with SHA-1 digests are not recommended.</li>
+            <li>NSEC allows zone walking; with NSEC3, RFC 9276 asks for 0 extra iterations and an empty salt.</li>
+            <li>RRSIG expiry uses the same soft / hard limits as certificates.</li>
+            <li>DNSSEC has no post-quantum algorithms yet; every DNSKEY is quantum-vulnerable.</li>
           </ul>
         </section>
 

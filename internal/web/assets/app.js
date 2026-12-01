@@ -785,12 +785,257 @@
     return card;
   }
 
+  // ------------------------------------------------- RDP / IKE / DNS(SEC)
+  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC" };
+  const protoName = (p) => PROTO_NAMES[p] || p || "unknown";
+  function protoPill(p) {
+    return el("span", { class: "proto proto-svc proto-" + (PROTO_NAMES[p] ? p : "other"), text: protoName(p) });
+  }
+  // tick: ✓ / ✗ / — with colour; good = which value is good (null = neutral).
+  function tick(v, good, title) {
+    if (v !== true && v !== false) return el("span", { class: "no", text: "—", title: title || "unknown" });
+    const ok = good === null || good === undefined ? null : v === good;
+    return el("span", { class: ok === null ? "" : ok ? "yes" : "no-bad", text: v ? "✓" : "✗", title: (title ? title + ": " : "") + (v ? "yes" : "no") });
+  }
+  function acceptPill(supported, bad) {
+    return el("span", { class: "vstat " + (supported ? (bad ? "vs-bad" : "vs-ok") : "vs-na"), text: supported ? "accepted" : "refused" });
+  }
+  function kvCellNode(label, node, tip) {
+    return el("div", { class: "kv-cell", title: tip || "" }, el("span", { class: "k", text: label }), el("span", { class: "v" }, node));
+  }
+
+  function rdpBox(r, key) {
+    const out = [];
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell("NLA required", !!r.nlaRequired, { good: true, bad: "warn", tip: "The server only accepts CredSSP (Network Level Authentication)" }));
+    g.appendChild(boolCell("Standard RDP security", !!r.standardSecurity, { good: false, tip: "Legacy RDP encryption: RC4, no server authentication" }));
+    out.push(g);
+    if (isArr(r.protocols)) {
+      out.push(dataTable({
+        key: key + ":rdp", rows: r.protocols,
+        cols: [
+          { h: "Security protocol", get: (x) => x.name },
+          { h: "Accepted", type: "bool", get: (x) => !!x.supported },
+          { h: "Detail", get: (x) => x.detail },
+        ],
+        row: (x) => {
+          const legacy = /standard/i.test(x.name || "");
+          return el("tr", { class: x.supported && legacy ? "row-bad" : null },
+            td(x.name || "", "nowrap", x.flag !== undefined ? "flag 0x" + Number(x.flag).toString(16) : null),
+            td(acceptPill(!!x.supported, legacy), "nowrap"),
+            td(x.detail || "", "dim"));
+        },
+      }));
+    }
+    if (r.error) out.push(el("p", { class: "error", text: "RDP error: " + r.error }));
+    return sub("RDP security", null, out);
+  }
+
+  const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
+  function ikeBox(k, key) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(kvCellNode("Port", [String(k.port || ""), k.natt ? el("span", { class: "tag tag-active", text: "NAT-T", title: "Probed with the RFC 3948 non-ESP marker" }) : null]));
+    g.appendChild(boolCell("IKEv2", !!k.ikev2, { good: true, bad: "warn" }));
+    g.appendChild(boolCell("IKEv1 Main Mode", !!k.ikev1MainMode, { good: false, tip: "IKEv1 is deprecated (RFC 9395)" }));
+    g.appendChild(boolCell("IKEv1 Aggressive", !!k.ikev1Aggressive, { good: false, tip: "Aggressive mode exposes the identity and a crackable hash" }));
+    g.appendChild(boolCell("Aggressive + PSK", !!k.ikev1AggressivePsk, { good: false, tip: "The response hash allows offline cracking of the pre-shared key" }));
+    g.appendChild(textCell("Preferred DH group", k.preferredGroup, "mono"));
+    g.appendChild(boolCell("Cookie required", !!k.cookieRequired, { good: null, tip: "DoS protection (anti-clogging cookie)" }));
+    g.appendChild(boolCell("Fragmentation", !!k.fragmentation, { good: null, tip: "IKEv2 message fragmentation (RFC 7383)" }));
+    g.appendChild(boolCell("Intermediate exchange", !!k.intermediateExchange, { good: null, tip: "RFC 9242 IKE_INTERMEDIATE (needed for large PQ key exchanges)" }));
+    g.appendChild(textCell("CERTREQ CAs", String(k.certRequests || 0), null, "CA hashes the responder requests certificates for"));
+    const out = [g];
+    if (isArr(k.vendorIds)) out.push(el("div", { class: "algs-row" }, el("span", { class: "lbl", text: "Vendor IDs: " }), chips(k.vendorIds)));
+    if (isArr(k.transforms)) {
+      const box = el("div");
+      const nRef = k.transforms.filter((t) => !t.supported).length;
+      const paint = () => {
+        clear(box);
+        const showRef = IKE_REFUSED.has(key);
+        const rows = showRef ? k.transforms : k.transforms.filter((t) => t.supported);
+        box.appendChild(el("div", { class: "toolbar slim" },
+          el("span", { class: "no", text: rows.length + " of " + k.transforms.length + " transforms" }),
+          nRef ? el("button", {
+            type: "button", class: "small-btn", text: showRef ? "Hide refused" : "Show refused (" + nRef + ")", attrs: { "aria-pressed": String(showRef) },
+            on: { click: () => { if (showRef) IKE_REFUSED.delete(key); else IKE_REFUSED.add(key); paint(); } },
+          }) : null));
+        box.appendChild(dataTable({
+          key: key + ":ike", rows,
+          cols: [
+            { h: "Type", get: (t) => t.type },
+            { h: "Transform", get: (t) => t.name },
+            { h: "Key len", type: "num", get: (t) => t.keyLength },
+            { h: "Accepted", type: "bool", get: (t) => !!t.supported },
+            { h: "Strength", type: "str", get: (t) => t.strength },
+            { h: "Quantum", type: "q", get: (t) => t.quantum },
+            { h: "Note", get: (t) => t.note },
+          ],
+          row: (t) => el("tr", { class: t.supported ? null : "row-dim" },
+            td(t.type || "", "dim nowrap"),
+            td(t.name || "", "mono", t.id !== undefined ? "ID " + t.id : null),
+            td(t.keyLength ? String(t.keyLength) : "", "num"),
+            td(acceptPill(!!t.supported, false), "nowrap"),
+            td(strPill(t.strength)),
+            td(qPill(t.quantum, "—")),
+            td(t.note || "", "dim")),
+        }));
+      };
+      paint();
+      out.push(subCollapsible("Transforms", k.transforms.length, true, box));
+    }
+    if (k.error) out.push(el("p", { class: "error", text: "IKE error: " + k.error }));
+    return sub("IKE / IPsec", null, out);
+  }
+
+  function dnsServerBox(d) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(kvCellNode("Transport", el("span", { class: "pill-row" },
+      el("span", { class: "proto " + (d.udp ? "proto-good" : "proto-off"), text: "UDP" }),
+      el("span", { class: "proto " + (d.tcp ? "proto-good" : "proto-off"), text: "TCP" }))));
+    g.appendChild(boolCell("Recursive", !!d.recursive, { good: null, tip: "Answers recursive queries" }));
+    g.appendChild(boolCell("Open resolver", !!d.openResolver, { good: false, tip: "Recursion for anyone: usable for amplification DDoS" }));
+    g.appendChild(boolCell("Validates DNSSEC", d.validatesDnssec === undefined ? null : d.validatesDnssec, { good: true, bad: "warn" }));
+    g.appendChild(boolCell("EDNS", !!d.edns, { good: true, bad: "warn", tip: "EDNS(0) support" }));
+    g.appendChild(textCell("Version", d.version, "mono", "version.bind answer (hide it to reduce information disclosure)"));
+    return sub("DNS server", null, g, d.error && !d.zone ? el("p", { class: "error", text: "DNS error: " + d.error }) : null);
+  }
+
+  const DNS_ALGS = { 1: "RSAMD5", 3: "DSA", 5: "RSASHA1", 6: "DSA-NSEC3-SHA1", 7: "RSASHA1-NSEC3-SHA1", 8: "RSASHA256", 10: "RSASHA512", 12: "ECC-GOST", 13: "ECDSAP256SHA256", 14: "ECDSAP384SHA384", 15: "ED25519", 16: "ED448" };
+  const dnsAlg = (n, name) => (name || DNS_ALGS[n] || "alg") + (n !== undefined ? " (" + n + ")" : "");
+  function dnssecState(d) {
+    if (d.secure) return { cls: "vs-ok", text: "secure", tip: "DS → DNSKEY → RRSIG chain verified" };
+    if (d.signed) return { cls: "vs-bad", text: "signed, not secure", tip: "The zone is signed but the chain of trust does not validate" };
+    return { cls: "vs-na", text: "unsigned", tip: "No DNSSEC" };
+  }
+  function expiryLimits() {
+    const w = parseInt(($("expiry-warn") || {}).value, 10), c = parseInt(($("expiry-crit") || {}).value, 10);
+    return { warn: isNaN(w) ? 30 : w, crit: isNaN(c) ? 7 : c };
+  }
+  function dnssecBox(d, key) {
+    const st = dnssecState(d);
+    const out = [];
+    const kv = kvList();
+    kv.add("Zone", d.zone, "mono");
+    kv.add("Resolver", d.resolver || "system resolver", d.resolver ? "mono" : null);
+    kv.add("Status", el("span", { class: "pill-row" },
+      el("span", { class: "vstat " + (d.signed ? "vs-ok" : "vs-na"), text: d.signed ? "signed" : "not signed" }),
+      el("span", { class: "vstat " + st.cls, text: st.text, title: st.tip })));
+    if (d.denial) {
+      const den = String(d.denial).toUpperCase();
+      if (den === "NSEC") {
+        kv.add("Denial of existence", ["NSEC ", el("span", { class: "v-warn", text: "· zone walking possible", title: "NSEC chains let anyone enumerate every name in the zone" })]);
+      } else {
+        const bad = (d.nsec3Iterations || 0) > 0 || !!d.nsec3Salt;
+        kv.add("Denial of existence", [d.denial, el("span", { class: bad ? "v-warn" : "no", text: " · iterations " + (d.nsec3Iterations || 0) + " · salt " + (d.nsec3Salt ? d.nsec3Salt : "none"), title: "RFC 9276: iterations should be 0 and the salt empty" }),
+          d.nsec3OptOut ? el("span", { class: "no", text: " · opt-out" }) : null]);
+      }
+    }
+    out.push(kv);
+    if (d.error) out.push(el("p", { class: "error", text: "DNSSEC error: " + d.error }));
+    if (isArr(d.keys)) {
+      out.push(subCollapsible("DNSKEY records", d.keys.length, true, dataTable({
+        key: key + ":dnskeys", rows: d.keys,
+        cols: [
+          { h: "Tag", type: "num", get: (x) => x.keyTag },
+          { h: "Role", get: (x) => x.role },
+          { h: "Algorithm", get: (x) => dnsAlg(x.algorithm, x.algorithmName) },
+          { h: "Bits", type: "num", get: (x) => x.bits },
+          { h: "Strength", type: "str", get: (x) => x.strength },
+          { h: "Quantum", type: "q", get: (x) => x.quantum },
+        ],
+        row: (x) => el("tr", null,
+          td(String(x.keyTag), "num mono", "flags " + x.flags),
+          td(x.role || "", "nowrap"),
+          td(dnsAlg(x.algorithm, x.algorithmName), "mono"),
+          td(x.bits ? String(x.bits) : "", "num"),
+          td(strPill(x.strength)),
+          td(qPill(x.quantum, "—"))),
+      })));
+    }
+    const algByTag = {};
+    for (const x of d.keys || []) algByTag[x.algorithm] = x.algorithmName;
+    if (isArr(d.ds)) {
+      out.push(subCollapsible("DS records (parent)", d.ds.length, true, dataTable({
+        key: key + ":ds", rows: d.ds,
+        cols: [
+          { h: "Tag", type: "num", get: (x) => x.keyTag },
+          { h: "Algorithm", get: (x) => dnsAlg(x.algorithm, algByTag[x.algorithm]) },
+          { h: "Digest", get: (x) => x.digestName || String(x.digestType) },
+          { h: "Matches DNSKEY", type: "bool", get: (x) => !!x.matchesDnskey },
+        ],
+        row: (x) => el("tr", { class: x.matchesDnskey ? null : "row-bad" },
+          td(String(x.keyTag), "num mono"),
+          td(dnsAlg(x.algorithm, algByTag[x.algorithm]), "mono"),
+          td([x.digestName || "", " ", el("span", { class: "no", text: "(" + x.digestType + ")" })], "nowrap"),
+          td(tick(!!x.matchesDnskey, true, "DS matches a DNSKEY"))),
+      })));
+    }
+    if (isArr(d.signatures)) {
+      const lim = expiryLimits();
+      const nBad = d.signatures.filter((x) => x.valid === false).length;
+      out.push(subCollapsible("Signatures (RRSIG)", d.signatures.length + (nBad ? ", " + nBad + " invalid" : ""), true, dataTable({
+        key: key + ":rrsig", rows: d.signatures,
+        cols: [
+          { h: "Covers", get: (x) => x.covers },
+          { h: "Tag", type: "num", get: (x) => x.keyTag },
+          { h: "Algorithm", get: (x) => dnsAlg(x.algorithm, algByTag[x.algorithm]) },
+          { h: "Inception", type: "date", get: (x) => x.inception },
+          { h: "Expiration", type: "date", get: (x) => x.expiration },
+          { h: "Days left", type: "num", get: (x) => x.daysLeft },
+          { h: "Valid", type: "bool", get: (x) => (x.valid === undefined || x.valid === null ? null : x.valid) },
+          { h: "Error", get: (x) => x.error },
+        ],
+        row: (x) => {
+          const dl = x.daysLeft;
+          const stt = typeof dl !== "number" ? "ok" : dl < 0 || dl < lim.crit ? "bad" : dl < lim.warn ? "warn" : "ok";
+          return el("tr", { class: x.valid === false || x.error ? "row-bad" : null },
+            td(x.covers || "", "mono nowrap"),
+            td(String(x.keyTag), "num mono"),
+            td(dnsAlg(x.algorithm, algByTag[x.algorithm]), "mono"),
+            td(fmtDate(x.inception), "nowrap dim"),
+            td(fmtDate(x.expiration), "nowrap"),
+            td(daysShort(dl, stt), "num nowrap"),
+            td(tick(x.valid === undefined || x.valid === null ? null : x.valid, true, "Signature verifies")),
+            td(x.error ? el("span", { class: "error", text: x.error }) : ""));
+        },
+      })));
+    }
+    if (isArr(d.nameservers)) {
+      const cnt = {};
+      for (const n of d.nameservers) if (n.serial) cnt[n.serial] = (cnt[n.serial] || 0) + 1;
+      let major = null;
+      for (const sr of Object.keys(cnt)) if (major === null || cnt[sr] > cnt[major]) major = sr;
+      const differ = (n) => !!n.serial && major !== null && String(n.serial) !== major;
+      const nDiff = d.nameservers.filter(differ).length;
+      out.push(subCollapsible("Nameservers", d.nameservers.length + (nDiff ? ", " + nDiff + " out of sync" : ""), true, dataTable({
+        key: key + ":ns", rows: d.nameservers,
+        cols: [
+          { h: "Name", get: (n) => n.name },
+          { h: "IP", get: (n) => n.ip },
+          { h: "UDP", type: "bool", get: (n) => !!n.udp },
+          { h: "TCP", type: "bool", get: (n) => !!n.tcp },
+          { h: "SOA serial", type: "num", get: (n) => n.serial },
+          { h: "Recursion", type: "bool", title: "Answers recursive queries (should be off on authoritative servers)", get: (n) => !!n.recursion },
+          { h: "Error", get: (n) => n.error },
+        ],
+        row: (n) => el("tr", { class: n.error ? "row-bad" : null },
+          td(n.name || "", "mono"),
+          td(n.ip || "", "mono dim"),
+          td(tick(!!n.udp, true, "UDP")),
+          td(tick(!!n.tcp, true, "TCP")),
+          td(n.serial ? el("span", { class: differ(n) ? "serial-diff" : "", text: String(n.serial), title: differ(n) ? "Differs from the majority serial " + major : "" }) : "", "num mono"),
+          td(n.recursion ? el("span", { class: "no-bad", text: "✓ open", title: "Recursion enabled" }) : el("span", { class: "no", text: "✗" })),
+          td(n.error ? el("span", { class: "error", text: n.error }) : "")),
+      })));
+    }
+    return sub("DNSSEC", null, out);
+  }
+
   // ---------------------------------------------------------------- service
   function protoLabel(s) {
     const p = s.protocol || "unknown";
     if (p === "tls") return "TLS" + (s.tls && s.tls.starttls && s.tls.starttls !== "none" ? " (STARTTLS " + s.tls.starttls + ")" : "");
-    if (p === "ssh") return "SSH";
-    return p;
+    return protoName(p);
   }
   function svcKey(s) { return (s.host || s.target || "") + ":" + s.port + "/" + (s.protocol || ""); }
   function certExpiryMeta(s) {
@@ -809,12 +1054,21 @@
     d.open = defaultOpen;
     const hostport = (s.host || s.target || "?") + ":" + s.port;
     const meta = [];
-    if (s.protocol === "tls") {
+    if (s.protocol === "tls" || (s.tls && PROTO_NAMES[s.protocol])) {
+      if (s.protocol !== "tls") meta.push(protoPill(s.protocol));
       if (s.tlsVersion) meta.push(tlsPill(s.tlsVersion));
-      else meta.push(el("span", { text: "TLS" }));
+      else if (s.protocol === "tls") meta.push(el("span", { text: "TLS" }));
       if (s.tls && s.tls.starttls && s.tls.starttls !== "none" && !/starttls/i.test(s.service || "")) meta.push(el("span", { text: "STARTTLS " + s.tls.starttls }));
     } else if (s.protocol === "ssh") {
       meta.push(el("span", { class: "proto proto-ssh", text: "SSH" + (s.ssh && s.ssh.protoVersion ? " " + s.ssh.protoVersion : "") }));
+    } else if (PROTO_NAMES[s.protocol]) {
+      meta.push(protoPill(s.protocol));
+      if (s.ike) {
+        if (s.ike.natt) meta.push(el("span", { class: "tag tag-active", text: "NAT-T" }));
+        if (s.ike.ikev1MainMode || s.ike.ikev1Aggressive) meta.push(el("span", { class: "vstat vs-bad", text: "IKEv1", title: "IKEv1 enabled (deprecated)" }));
+      }
+      if (s.dns && (s.dns.zone || s.protocol === "dnssec")) { const st = dnssecState(s.dns); meta.push(el("span", { class: "vstat " + st.cls, text: st.text, title: st.tip })); }
+      if (s.dns && s.dns.openResolver) meta.push(el("span", { class: "vstat vs-bad", text: "open resolver" }));
     } else {
       meta.push(el("span", { text: s.protocol || "unknown" }));
     }
@@ -851,6 +1105,10 @@
       if (s.error) body.appendChild(el("p", { class: "error", text: "Error: " + s.error }));
       body.appendChild(quantumBox(s.quantum) || document.createTextNode(""));
       if (isArr(s.findings)) body.appendChild(subCollapsible("Findings", s.findings.length, true, findingsTable(s.findings, key)));
+      if (s.rdp) body.appendChild(rdpBox(s.rdp, key));
+      if (s.ike) body.appendChild(ikeBox(s.ike, key));
+      if (s.dns && (s.protocol === "dns" || !s.dns.zone)) body.appendChild(dnsServerBox(s.dns));
+      if (s.dns && (s.dns.zone || s.protocol === "dnssec")) body.appendChild(dnssecBox(s.dns, key));
       if (s.tls && isArr(s.tls.vulnerabilities)) {
         const vs = s.tls.vulnerabilities;
         const nInc = vs.filter((v) => v.status === "inconclusive").length;
@@ -971,12 +1229,26 @@
     const grades = [];
     if (svcs.length) {
       stat(svcs.length, "services");
-      const tls = svcs.filter((s) => s.protocol === "tls").length;
-      const ssh = svcs.filter((s) => s.protocol === "ssh").length;
-      if (tls) stat(tls, "TLS");
-      if (ssh) stat(ssh, "SSH");
-      const other = svcs.length - tls - ssh;
-      if (other) stat(other, "closed / other", "Closed ports, errors or unknown protocols");
+      const byP = S.byProtocol || {};
+      let known = 0;
+      for (const p of Object.keys(PROTO_NAMES)) {
+        const n = byP[p] || 0;
+        known += n;
+        if (n) stat(n, PROTO_NAMES[p], plural(n, "service") + " detected as " + PROTO_NAMES[p]);
+      }
+      const other = svcs.length - known;
+      if (other) stat(other, "closed / other", "Closed or disabled ports, errors or unknown protocols");
+      const tls = svcs.filter((s) => s.tls).length;
+      const ikes = svcs.filter((s) => s.ike);
+      if (ikes.length) {
+        const n = ikes.filter((s) => s.ike.ikev1MainMode || s.ike.ikev1Aggressive).length;
+        stat(n, "IKEv1 enabled", "IKE responders still answering IKEv1 (deprecated by RFC 9395)", n ? "stat-bad" : "stat-good");
+      }
+      const zones = svcs.filter((s) => s.dns && (s.dns.zone || s.protocol === "dnssec"));
+      if (zones.length) {
+        const n = zones.filter((s) => !(s.dns.signed && s.dns.secure)).length;
+        stat(n, "DNSSEC insecure", "Zones that are unsigned or whose chain of trust does not validate", n ? "stat-bad" : "stat-good");
+      }
       const by = S.byTlsVersion || {}, best = S.byBestTls || {};
       for (const v of TLS_VERSIONS) {
         const n = by[v] || 0;
@@ -986,7 +1258,8 @@
           n ? (tlsRank(v) <= 1 ? "stat-bad" : legacy ? "stat-warn" : "stat-good") : "");
       }
       const pq = typeof S.pqKeyExchange === "number" ? S.pqKeyExchange : 0;
-      if (tls + ssh) stat(pq + "/" + (tls + ssh), "PQ key exchange", "Services offering a hybrid or post-quantum key exchange", pq ? "stat-good" : "stat-warn");
+      const kexSvcs = svcs.filter((s) => s.tls || s.ssh || s.ike).length;
+      if (kexSvcs) stat(pq + "/" + kexSvcs, "PQ key exchange", "TLS / SSH / IKE services offering a hybrid or post-quantum key exchange", pq ? "stat-good" : "stat-warn");
       const vs = svcs.filter((s) => vulnCount(s) > 0).length;
       const names = Object.keys(S.vulnerable || {}).map((k) => k + ": " + S.vulnerable[k]).join(", ");
       if (tls) stat(vs, "vulnerable", "Services with at least one confirmed vulnerability" + (names ? " — " + names : ""), vs ? "stat-bad" : "stat-good");
@@ -1027,7 +1300,7 @@
       cols: [
         { h: "Host", get: (s) => s.host || s.target },
         { h: "Port", type: "num", title: "Port · service", get: (s) => s.port },
-        { h: "Proto", title: "Protocol", get: (s) => s.protocol },
+        { h: "Proto", title: "Protocol", get: (s) => protoName(s.protocol) },
         { h: "TLS", type: "tls", title: "Newest accepted protocol version", get: (s) => s.tlsVersion },
         { h: "Grade", type: "grade", get: (s) => s.grade },
         { h: "PQ KEX", type: "q", title: "Post-quantum key exchange", get: (s) => (s.quantum ? s.quantum.keyExchange : null) },
@@ -1043,7 +1316,7 @@
         return el("tr", { class: "clickable", on: { click: () => pick(svcKey(s)) } },
           td(el("button", { type: "button", class: "row-link", text: s.host || s.target || "?", title: "Show details of " + (s.host || s.target) + ":" + s.port })),
           td([String(s.port), s.service ? el("span", { class: "no", text: " · " + s.service }) : null], "nowrap"),
-          td(s.protocol === "tls" ? "TLS" : s.protocol === "ssh" ? "SSH" : (s.protocol || ""), "nowrap" + (s.protocol === "tls" || s.protocol === "ssh" ? "" : " dim")),
+          td(PROTO_NAMES[s.protocol] ? protoPill(s.protocol) : (s.protocol || ""), "nowrap" + (PROTO_NAMES[s.protocol] ? "" : " dim")),
           td(tlsPill(s.tlsVersion), "nowrap"),
           td(gradeBlock(s.grade, s.gradeIfTrusted, true), "nowrap"),
           td(s.quantum && s.quantum.keyExchange ? qPill(s.quantum.keyExchange) : "", "nowrap"),
@@ -1293,7 +1566,9 @@
 
   // ------------------------------------------------------------------- scan
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
-    "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache"];
+    "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
+    "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {
@@ -1353,6 +1628,8 @@
     if (!targets) { scanStatus.textContent = "Enter at least one target."; return; }
     const exp = checkScanExpiry();
     if (exp.err) { scanStatus.textContent = exp.err; $(exp.field).focus(); return; }
+    const disable = CHECKS.filter((c) => !$("check-" + c).checked);
+    if (disable.length === CHECKS.length) { scanStatus.textContent = "Enable at least one check."; $("check-tls").focus(); return; }
     const conc = parseInt($("concurrency").value, 10);
     const body = {
       targets,
@@ -1367,6 +1644,7 @@
       expiryCritDays: exp.crit,
       safe: $("safe").checked,
       noCache: $("no-cache").checked,
+      disable,
     };
     scanBtn.disabled = true;
     scanStatus.textContent = "Starting…";

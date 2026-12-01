@@ -346,6 +346,20 @@ button.secondary:hover { background: var(--bg-elev); }
 .tag-active { color: var(--accent-2); border-color: var(--accent-2); }
 .tag-derived { color: var(--text-dim); border-style: dashed; }
 .muted { opacity: .45; }
+/* RDP / IKE / DNS */
+.proto-svc { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.proto-tls { background: color-mix(in srgb, var(--accent-2) 20%, transparent); border-color: color-mix(in srgb, var(--accent-2) 55%, transparent); }
+.no-bad { color: var(--red); font-weight: 700; }
+.serial-diff { color: var(--orange); font-weight: 700; text-decoration: underline wavy; text-underline-offset: 3px; }
+.tbl tr.row-dim td { opacity: .6; }
+.toolbar.slim { margin: 4px 0; justify-content: space-between; font-size: .78rem; }
+.algs-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 8px; font-size: .8rem; }
+.algs-row .lbl { color: var(--text-dim); }
+.check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 4px 10px; }
+.checks .check-grid label.check { margin: 0; }
+ul.target-forms { margin-top: -8px; padding-left: 16px; }
+ul.target-forms li { margin: 2px 0; }
+
 /* change tracking / cache */
 .badge.chg { font-weight: 700; }
 .ch-new { border-color: var(--blue) !important; color: var(--blue) !important; }
