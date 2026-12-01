@@ -28,6 +28,9 @@ Flags may appear before or after targets.
 | `kerberos://REALM@kdc[:port]`, `krb://kdc`, `host:88` | Kerberos KDC checks (realm from the target, `--krb-realm`, or the host name) |
 | `snmp://host[:port]`, `host:161` | SNMP checks (UDP) |
 | `openvpn://host[:port]`, `host:1194` | OpenVPN over UDP, then TCP; `openvpn+udp://` / `openvpn+tcp://` pick one transport |
+| `wireguard://host[:port]`, `wg://host`, `host:51820` | WireGuard (UDP); an authenticated handshake with `--wg-config` |
+| `quic://host[:port]`, `h3://host` | QUIC / HTTP/3 on UDP 443 |
+| `doq://host` | DNS over QUIC on UDP 853 |
 | `10.0.0.0/28`, `10.0.0.1-20`, `10.0.0.*`, `2001:db8::1-2001:db8::ff` | ranges |
 
 Use `--targets-file FILE` (or `-iL`) to read targets one per line (`-` reads
@@ -37,10 +40,12 @@ stdin; `#` starts a comment).
 
 | Flag | Default | Description |
 |---|---|---|
-| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500 and OpenVPN 1194) |
-| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `mail`. A skipped endpoint is listed with "… checks disabled" |
+| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500, OpenVPN 1194 and WireGuard UDP 51820) |
+| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `mail`. A skipped endpoint is listed with "… checks disabled" |
 | `--krb-realm` / `--krb-user` | derived / `Administrator`, then `krbtgt` | Kerberos realm and principal used for the AS-REQ probes |
 | `--snmp-communities` | `public` | comma-separated SNMPv1/v2c community strings to try (read-only GetRequest for sysDescr) |
+| `--wg-config` | | WireGuard client configuration (wg-quick format) for an authenticated handshake check |
+| `--quic` | | also check QUIC / HTTP/3 on UDP 443 for every TLS target on port 443 |
 | `--no-aia` | | do not download missing intermediates from AIA caIssuers URLs (scans and file bundles) |
 | `--resolver` | system resolver | resolver for `dnssec:` targets (`host` or `host:port`) |
 | `--sig-expiry-warn` / `--sig-expiry-crit` | `3` / `1` | soft and hard limits, in days, for DNSSEC signature (RRSIG) expiry |
@@ -262,6 +267,45 @@ channel: versions, cipher suites, groups, certificate chain and
 vulnerability probes. The data-channel ciphers (`data-ciphers`) are only
 negotiated after authentication, so they can't be seen.
 
+## WireGuard and QUIC ratings
+
+**WireGuard**
+
+| Finding | Severity |
+|---|---|
+| Handshake response does not authenticate (wrong server key or PSK) | high |
+| No response to the configured peer | medium |
+| Authenticated handshake without a preshared key | low |
+| Handshake verified; PSK in use | ok |
+| Silent to an unauthenticated probe (open or filtered) | info, no grade |
+
+Without `--wg-config`, WireGuard can't be confirmed: it never answers
+senders that aren't configured peers. With a configuration, the scanner
+sends a real Noise_IKpsk2 handshake initiation and checks that the response
+authenticates. That proves the server's static key and the preshared key.
+No data packets are sent. Use a dedicated test peer: the configuration
+contains that peer's private key. In the web GUI it's used for the scan only
+and never stored.
+
+The preshared key is WireGuard's only post-quantum protection, because the
+handshake itself is X25519. Rosenpass can rotate post-quantum preshared keys.
+
+**QUIC**
+
+| Finding | Severity |
+|---|---|
+| Legacy Google QUIC versions | medium |
+| Handshake failed | medium |
+| QUIC draft versions | low |
+| QUIC v2, Retry address validation | info |
+| TLS checks | the TLS 1.3 handshake, key-exchange groups and certificate chain are rated like TLS |
+
+A Version Negotiation probe lists the supported versions. Full QUIC v1
+handshakes then run up to the server's Finished, one per key-exchange group
+(X25519MLKEM768, X25519, P-256, P-384, P-521). Only the negotiated TLS 1.3
+cipher suite is shown, because Go's TLS client can't restrict TLS 1.3
+suites. No stream is opened.
+
 **Certificate chain**
 
 | Finding | Severity |
@@ -336,7 +380,7 @@ See `internal/model/model.go`.
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/scan` | start a scan. Body: `{targets, ports, protocol, starttls, sni, mode: "full" or "quick", timeoutSec, concurrency (1–256), expiryWarnDays, expiryCritDays, safe, noCache, disable: ["rdp","ike","dns","smb","kerberos","snmp","openvpn",…], resolver, krbRealm, krbUser, snmpCommunities: [..], noAia, lang}`. Returns `{id}` |
+| `POST /api/scan` | start a scan. Body: `{targets, ports, protocol, starttls, sni, mode: "full" or "quick", timeoutSec, concurrency (1–256), expiryWarnDays, expiryCritDays, safe, noCache, disable: ["rdp","ike","dns","smb","kerberos","snmp","openvpn",…], resolver, krbRealm, krbUser, snmpCommunities: [..], wgConfig, quic, noAia, lang}`. Returns `{id}` |
 | `GET /api/jobs/{id}` | `{status, done, total, log[], result}` |
 | `POST /api/jobs/{id}/cancel` | cancel a running scan |
 | `POST /api/files` | multipart upload: `files` parts and/or a `pem` text field; optional `expiryWarnDays`, `expiryCritDays`, `noCache`. Returns `{id, result}` |
@@ -355,10 +399,6 @@ anyone who can reach it can make the host scan arbitrary targets.
 Not implemented yet. These are the crypto-bearing services where scanning
 pays off most:
 
-- **WireGuard (UDP 51820)**: presence only; its fixed Noise suite is not
-  post-quantum unless a PSK is used.
-- **QUIC / HTTP/3 (UDP 443)**: TLS 1.3 inside QUIC, and ML-KEM support
-  there.
 - **NTS (TCP 4460)**: authenticated time; NTS-KE is TLS 1.3.
 - **IPMI / BMC (UDP 623)**: RAKP password-hash disclosure, cipher zero.
 - **VNC (TCP 5900)**: security types None or VNC-auth (DES).

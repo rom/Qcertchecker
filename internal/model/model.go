@@ -315,6 +315,7 @@ type HTTPInfo struct {
 	HSTSPreload     bool   `json:"hstsPreload,omitempty"`
 	ContentEncoding string `json:"contentEncoding,omitempty"`
 	HPKP            bool   `json:"hpkp,omitempty"`
+	AltSvc          string `json:"altSvc,omitempty"` // e.g. h3=":443"; ma=86400
 	Error           string `json:"error,omitempty"`
 }
 
@@ -590,15 +591,17 @@ type ServiceResult struct {
 	Protocol string `json:"protocol"` // "tls", "ssh", "closed", "unknown"
 	Error    string `json:"error,omitempty"`
 
-	TLS     *TLSResult      `json:"tls,omitempty"`
-	SSH     *SSHResult      `json:"ssh,omitempty"`
-	RDP     *RDPResult      `json:"rdp,omitempty"`
-	IKE     *IKEResult      `json:"ike,omitempty"`
-	DNS     *DNSResult      `json:"dns,omitempty"`
-	SMB     *SMBResult      `json:"smb,omitempty"`
-	KRB     *KerberosResult `json:"kerberos,omitempty"`
-	SNMP    *SNMPResult     `json:"snmp,omitempty"`
-	OpenVPN *OpenVPNResult  `json:"openvpn,omitempty"`
+	TLS       *TLSResult       `json:"tls,omitempty"`
+	SSH       *SSHResult       `json:"ssh,omitempty"`
+	RDP       *RDPResult       `json:"rdp,omitempty"`
+	IKE       *IKEResult       `json:"ike,omitempty"`
+	DNS       *DNSResult       `json:"dns,omitempty"`
+	SMB       *SMBResult       `json:"smb,omitempty"`
+	KRB       *KerberosResult  `json:"kerberos,omitempty"`
+	SNMP      *SNMPResult      `json:"snmp,omitempty"`
+	OpenVPN   *OpenVPNResult   `json:"openvpn,omitempty"`
+	WireGuard *WireGuardResult `json:"wireguard,omitempty"`
+	QUIC      *QUICResult      `json:"quic,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`
@@ -654,7 +657,8 @@ type Stats struct {
 	ByGrade       map[string]int `json:"byGrade"`
 	BySeverity    map[string]int `json:"bySeverity"` // findings, all sources
 	PQKeyExchange int            `json:"pqKeyExchange"`
-	Vulnerable    map[string]int `json:"vulnerable"` // vulnerability name -> services
+	PQApplicable  int            `json:"pqApplicable"` // services with a rated key exchange
+	Vulnerable    map[string]int `json:"vulnerable"`   // vulnerability name -> services
 	Expired       int            `json:"expired"`
 	ExpiringSoon  int            `json:"expiringSoon"` // certificates with a soft-limit warning
 }
@@ -684,8 +688,11 @@ func (r *ScanResult) Finalize() {
 				}
 			}
 		}
-		if s.Quantum != nil && s.Quantum.KeyExchange != QuantumVulnerable && s.Quantum.KeyExchange != "" {
-			st.PQKeyExchange++
+		if s.Quantum != nil && s.Quantum.KeyExchange != "" {
+			st.PQApplicable++
+			if s.Quantum.KeyExchange != QuantumVulnerable {
+				st.PQKeyExchange++
+			}
 		}
 		if s.CertDaysLeft != nil && *s.CertDaysLeft < 0 {
 			st.Expired++
@@ -815,3 +822,27 @@ func SortServices(s []ServiceResult, key string, desc bool) {
 
 // SortKeys lists the keys SortServices understands.
 var SortKeys = []string{"host", "port", "protocol", "grade", "tls", "expiry", "severity"}
+
+// WireGuardResult is a WireGuard endpoint check.
+type WireGuardResult struct {
+	// State is "closed", "open|filtered" (no config, silence), "handshake
+	// ok", "bad response" or "no response" (config given, silence).
+	State         string `json:"state"`
+	Authenticated bool   `json:"authenticated,omitempty"` // a client config was used
+	HandshakeOK   bool   `json:"handshakeOk,omitempty"`
+	PSK           bool   `json:"psk,omitempty"`
+	CookieReply   bool   `json:"cookieReply,omitempty"`
+	PeerKey       string `json:"peerKey,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+// QUICResult is a QUIC (HTTP/3) endpoint check. The TLS 1.3 details and the
+// certificate chain are in ServiceResult.TLS.
+type QUICResult struct {
+	Versions        []string          `json:"versions,omitempty"` // from Version Negotiation
+	Handshake       bool              `json:"handshake"`
+	ALPN            string            `json:"alpn,omitempty"`
+	Retry           bool              `json:"retry,omitempty"` // address validation via Retry
+	TransportParams map[string]string `json:"transportParameters,omitempty"`
+	Error           string            `json:"error,omitempty"`
+}

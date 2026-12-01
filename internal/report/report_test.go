@@ -36,6 +36,11 @@ func sample() *model.ScanResult {
 			{Host: "example.com", Port: 53, Protocol: "dnssec", DNS: &model.DNSResult{Zone: "example.com", Signed: true, Denial: "NSEC3", NSEC3Iter: 5,
 				Keys: []model.DNSKey{{Tag: 1, Role: "KSK", AlgName: "ECDSAP256SHA256", Bits: 256, Strength: "strong"}}, DS: []model.DNSDS{{Tag: 1, DigestName: "SHA-256"}},
 				Signatures: []model.DNSSig{{Covers: "SOA", Tag: 1, Expiration: na, DaysLeft: 3}}, Nameservers: []model.DNSNameserver{{Name: "ns1", UDP: true, Serial: 7}}}},
+			{Host: "sw.example.com", Port: 161, Protocol: "snmp", SNMP: &model.SNMPResult{V3: true, EngineID: "80001f88", V2cCommunities: []string{"<public>"}}},
+			{Host: "vpn.example.com", Port: 1194, Protocol: "openvpn", OpenVPN: &model.OpenVPNResult{Transport: "udp", Responded: true}},
+			{Host: "wg.example.com", Port: 51820, Protocol: "wireguard", WireGuard: &model.WireGuardResult{State: "handshake ok", Authenticated: true, HandshakeOK: true, PSK: true, PeerKey: "AAAA+bbb="}},
+			{Host: "example.com", Port: 443, Protocol: "quic", QUIC: &model.QUICResult{Versions: []string{"QUIC v1 (RFC 9000)", "draft-29"}, Handshake: true, ALPN: "h3",
+				TransportParams: map[string]string{"max_idle_timeout": "30000 ms"}}},
 		},
 		Files: []model.FileResult{{Name: "a.pem", Size: 10, Format: "PEM", Items: []model.CertInfo{cert}, Errors: []string{"bad block"}}},
 	}
@@ -55,14 +60,15 @@ func TestAllFormats(t *testing.T) {
 		switch f {
 		case "json":
 			var back model.ScanResult
-			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 7 {
+			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 11 {
 				t.Fatalf("json roundtrip: %v", err)
 			}
 		case "html":
 			if strings.Contains(out, "<script>x</script>") {
 				t.Fatal("html not escaped")
 			}
-			if !strings.Contains(out, "X25519MLKEM768") || !strings.Contains(out, "mlkem768x25519-sha256") || !strings.Contains(out, "DNSSEC: example.com") || !strings.Contains(out, "NAT-T") || !strings.Contains(out, "RDP security negotiation") {
+			if !strings.Contains(out, "X25519MLKEM768") || !strings.Contains(out, "mlkem768x25519-sha256") || !strings.Contains(out, "DNSSEC: example.com") || !strings.Contains(out, "NAT-T") || !strings.Contains(out, "RDP security negotiation") ||
+				!strings.Contains(out, "&lt;public&gt;") || !strings.Contains(out, "<h3>OpenVPN</h3>") || !strings.Contains(out, "AAAA&#43;bbb=") || !strings.Contains(out, "max_idle_timeout") {
 				t.Fatal("html missing content")
 			}
 		case "pdf":

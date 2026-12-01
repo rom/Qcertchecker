@@ -446,9 +446,13 @@ func (s *Store) Apply(r *model.ScanResult, now time.Time) {
 				if len(ch) == 0 {
 					continue
 				}
-				key := loc + "#tls:" + familyKey(ch[0])
+				kind := "tls"
+				if sv.Protocol == "quic" {
+					kind = "quic"
+				}
+				key := loc + "#" + kind + ":" + familyKey(ch[0])
 				if seen[key] {
-					key = fmt.Sprintf("%s#tls:%s:%d", loc, familyKey(ch[0]), ci+1)
+					key = fmt.Sprintf("%s#%s:%s:%d", loc, kind, familyKey(ch[0]), ci+1)
 				}
 				seen[key] = true
 				var rest []string

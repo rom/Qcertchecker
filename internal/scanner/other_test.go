@@ -186,3 +186,53 @@ func TestSNMPOpenVPNTargetsAndAssess(t *testing.T) {
 		t.Error(findingTitles(o.Findings))
 	}
 }
+
+func TestWireGuardQUICTargetsAndAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"wireguard://vpn.example", "wg://vpn2.example:51821", "quic://www.example", "doq://dns.example", "www.example:443"}, QUIC: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		proto string
+		port  int
+	}{{"wireguard", 51820}, {"wireguard", 51821}, {"quic", 443}, {"quic", 853}, {"", 443}}
+	if len(jobs) != len(want) {
+		t.Fatalf("%+v", jobs)
+	}
+	for i, w := range want {
+		if jobs[i].Proto != w.proto || jobs[i].Port != w.port {
+			t.Errorf("job %d: %+v", i, jobs[i])
+		}
+	}
+	// --quic adds a QUIC job next to each TLS job on 443.
+	jobs, _ = Plan(Config{Targets: []string{"a.example"}, Ports: "443,8443", QUIC: true})
+	if len(jobs) != 3 || jobs[1].Proto != "quic" || jobs[1].Port != 443 {
+		t.Fatalf("--quic: %+v", jobs)
+	}
+
+	for _, c := range []struct {
+		r     model.WireGuardResult
+		title string
+	}{
+		{model.WireGuardResult{State: "open|filtered"}, "silent to unauthenticated"},
+		{model.WireGuardResult{State: "handshake ok", Authenticated: true, HandshakeOK: true}, "without a preshared key"},
+		{model.WireGuardResult{State: "handshake ok", Authenticated: true, HandshakeOK: true, PSK: true}, "preshared key in use"},
+		{model.WireGuardResult{State: "bad response", Authenticated: true}, "does not authenticate"},
+	} {
+		r := c.r
+		s := model.ServiceResult{WireGuard: &r}
+		AssessWireGuard(&s)
+		if !strings.Contains(findingTitles(s.Findings), c.title) {
+			t.Errorf("%s: %s", c.title, findingTitles(s.Findings))
+		}
+	}
+
+	q := model.ServiceResult{QUIC: &model.QUICResult{Versions: []string{"QUIC v1 (RFC 9000)", "draft-29", "Google QUIC Q050"}, Error: "x"}}
+	AssessQUICOnly(&q)
+	titles := findingTitles(q.Findings)
+	for _, w := range []string{"Legacy Google QUIC", "draft versions", "handshake failed"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+}

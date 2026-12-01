@@ -25,6 +25,7 @@ import (
 	"github.com/rom/qcertchecker/internal/report"
 	"github.com/rom/qcertchecker/internal/scanner"
 	"github.com/rom/qcertchecker/internal/version"
+	"github.com/rom/qcertchecker/internal/wgscan"
 )
 
 //go:embed assets
@@ -214,6 +215,10 @@ type scanRequest struct {
 	KrbUser         string   `json:"krbUser"`
 	NoAIA           bool     `json:"noAia"`
 	SNMPCommunities []string `json:"snmpCommunities"`
+	// WGConfig is a wg-quick client configuration (contains a private key;
+	// it is used for this scan only and never stored or returned).
+	WGConfig string `json:"wgConfig"`
+	QUIC     bool   `json:"quic"`
 }
 
 // MaxConcurrency caps the parallel workers a GUI user may request.
@@ -266,6 +271,15 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		cfg.KrbUser = strings.TrimSpace(req.KrbUser)
 	}
 	cfg.NoAIA = cfg.NoAIA || req.NoAIA
+	if strings.TrimSpace(req.WGConfig) != "" {
+		wc, err := wgscan.ParseConfig(req.WGConfig)
+		if err != nil {
+			errJSON(w, http.StatusBadRequest, "%v", err)
+			return
+		}
+		cfg.WireGuard = wc
+	}
+	cfg.QUIC = cfg.QUIC || req.QUIC
 	if len(req.SNMPCommunities) > 0 {
 		if len(req.SNMPCommunities) > 20 {
 			errJSON(w, http.StatusBadRequest, "at most 20 SNMP communities")

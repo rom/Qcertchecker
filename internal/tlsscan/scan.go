@@ -662,6 +662,34 @@ func (s *Scanner) collectCertificates(ctx context.Context, res *model.TLSResult,
 		res.ChainError = "no certificate could be retrieved"
 		return
 	}
+	var raw [][][]byte
+	var via []string
+	for _, ch := range chains {
+		raw, via = append(raw, ch.certs), append(via, ch.via)
+	}
+	s.analyzeChains(ctx, res, raw, via)
+}
+
+// AnalyzeChain analyses a certificate chain obtained by other means (for
+// example a QUIC handshake) exactly like a served TLS chain: certificate
+// details, trust, hostname, missing and problematic intermediates.
+func (s *Scanner) AnalyzeChain(ctx context.Context, res *model.TLSResult, certs [][]byte, via string) {
+	if len(certs) == 0 {
+		res.ChainError = "no certificate could be retrieved"
+		return
+	}
+	s.analyzeChains(ctx, res, [][][]byte{certs}, []string{via})
+}
+
+func (s *Scanner) analyzeChains(ctx context.Context, res *model.TLSResult, rawChains [][][]byte, vias []string) {
+	type chain struct {
+		certs [][]byte
+		via   string
+	}
+	var chains []chain
+	for i := range rawChains {
+		chains = append(chains, chain{rawChains[i], vias[i]})
+	}
 	roots := s.opts.Roots
 	if roots == nil {
 		roots, _ = x509.SystemCertPool()
