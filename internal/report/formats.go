@@ -242,6 +242,16 @@ func writeMarkdown(w io.Writer, r *model.ScanResult, lang string) error {
 		if p := s.IPMI; p != nil {
 			fmt.Fprintf(&b, l("**IPMI:** 1.5 %v · 2.0 %v · auth types %s · anonymous login %v · null users %v · vendor %s\n\n"), p.IPMI15, p.IPMI20, strings.Join(p.AuthTypes, ", "), p.AnonymousLogin, p.NullUsers, p.Vendor)
 		}
+		if v := s.VNC; v != nil {
+			var types []string
+			for _, st := range v.Security {
+				types = append(types, st.Name+" ("+l(st.Rating)+")")
+			}
+			fmt.Fprintf(&b, l("**VNC:** RFB %s · security types %s\n\n"), v.Version, strings.Join(types, ", "))
+		}
+		if d := s.LDAP; d != nil {
+			fmt.Fprintf(&b, l("**LDAP:** %s · versions %s · StartTLS %v · SASL %s · anonymous bind %s · domain level %s\n\n"), d.Vendor, strings.Join(d.Versions, ", "), d.StartTLS, strings.Join(d.SASLMechanisms, ", "), d.AnonymousBind, d.DomainLevel)
+		}
 		if k := s.KRB; k != nil {
 			fmt.Fprintf(&b, l("**Kerberos:** realm %s · principal %s (%s) · clock skew %s\n\n| Etype | Supported | Strength |\n|---|---|---|\n"), k.Realm, k.Principal, k.PrincipalStatus, k.ClockSkew)
 			for _, e := range k.Etypes {

@@ -424,6 +424,12 @@ func textService(t *tw, s model.ServiceResult) {
 	if s.IPMI != nil {
 		textIPMI(t, s.IPMI)
 	}
+	if s.VNC != nil {
+		textVNC(t, s.VNC)
+	}
+	if s.LDAP != nil {
+		textLDAP(t, s.LDAP)
+	}
 	if len(s.Findings) > 0 {
 		t.f(t.l("  %s\n"), t.c(cBold, t.l("Findings")))
 		for _, f := range s.Findings {
@@ -916,4 +922,34 @@ func textIPMI(t *tw, r *model.IPMIResult) {
 	t.f(t.l("  %s IPMI 1.5 %s  IPMI 2.0 %s  vendor %s\n"), t.c(cBold, t.l("IPMI:")), t.on(r.IPMI15), t.on(r.IPMI20), dash(r.Vendor))
 	t.f(t.l("  Auth types: %s  anonymous login: %s  null users: %s  per-message auth disabled: %s  KG set: %s\n"),
 		dash(strings.Join(r.AuthTypes, ", ")), t.on(r.AnonymousLogin), t.on(r.NullUsers), t.on(r.PerMessageAuthDisabled), t.on(r.KGSet))
+}
+
+func textVNC(t *tw, r *model.VNCResult) {
+	t.f(t.l("  %s RFB %s\n"), t.c(cBold, t.l("VNC:")), r.Version)
+	for _, st := range r.Security {
+		col := cGreen
+		switch st.Rating {
+		case "no authentication", "weak, unencrypted":
+			col = cRed
+		case "anonymous TLS", "proprietary encryption", "unknown":
+			col = cYellow
+		}
+		t.f("      %-48s %s\n", st.Name, t.c(col, t.l(st.Rating)))
+	}
+}
+
+func textLDAP(t *tw, r *model.LDAPResult) {
+	t.f(t.l("  %s %s  StartTLS advertised: %s  anonymous bind: %s\n"), t.c(cBold, t.l("LDAP:")), dash(r.Vendor), t.on(r.StartTLS), dash(t.l(r.AnonymousBind)))
+	kv := func(k, v string) {
+		if v != "" {
+			t.f("  %-24s %s\n", t.l(k)+":", v)
+		}
+	}
+	kv("Versions", strings.Join(r.Versions, ", "))
+	kv("SASL mechanisms", strings.Join(r.SASLMechanisms, ", "))
+	kv("Naming contexts", strings.Join(r.NamingContexts, "; "))
+	kv("DNS host name", r.DNSHostName)
+	kv("Domain level", r.DomainLevel)
+	kv("Forest level", r.ForestLevel)
+	kv("DC level", r.DCLevel)
 }

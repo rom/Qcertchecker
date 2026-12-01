@@ -19,6 +19,7 @@ import (
 	"github.com/rom/qcertchecker/internal/ikescan"
 	"github.com/rom/qcertchecker/internal/ipmiscan"
 	"github.com/rom/qcertchecker/internal/krbscan"
+	"github.com/rom/qcertchecker/internal/ldapscan"
 	"github.com/rom/qcertchecker/internal/model"
 	"github.com/rom/qcertchecker/internal/ntsscan"
 	"github.com/rom/qcertchecker/internal/ovpnscan"
@@ -32,6 +33,7 @@ import (
 	"github.com/rom/qcertchecker/internal/tlsreg"
 	"github.com/rom/qcertchecker/internal/tlsscan"
 	"github.com/rom/qcertchecker/internal/version"
+	"github.com/rom/qcertchecker/internal/vncscan"
 	"github.com/rom/qcertchecker/internal/wgscan"
 )
 
@@ -96,7 +98,7 @@ type Job struct {
 }
 
 // Checks lists the check families that can be enabled or disabled.
-var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "mail"}
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mail"}
 
 func (c Config) enabled(check string) bool {
 	for _, d := range c.Disable {
@@ -447,6 +449,8 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 			proto = "nts"
 		case j.Port == 623:
 			proto = "ipmi"
+		case j.Port >= 5900 && j.Port <= 5903:
+			proto = "vnc"
 		case starttls != "":
 			proto = "tls"
 		default:
@@ -521,6 +525,21 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		return scanQUIC(ctx, cfg, j, r, dialHost, ip, log)
 	case "nts":
 		return scanNTS(ctx, cfg, j, r, dialHost, ip, log)
+	case "vnc":
+		r.Protocol, r.Service = "vnc", "vnc"
+		log("VNC security types")
+		res, err := vncscan.Scan(ctx, dialHost, j.Port, vncscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial})
+		if err != nil {
+			r.Error = err.Error()
+			if isConnErr(err) {
+				r.Protocol = "closed"
+			}
+			return r
+		}
+		r.VNC = res
+		AssessVNC(&r)
+		log("done, grade " + r.Grade)
+		return r
 	case "ipmi":
 		r.Protocol, r.Service = "ipmi", "ipmi (UDP)"
 		log("IPMI Get Channel Authentication Capabilities")
@@ -636,6 +655,28 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 	} else {
 		log("TLS scan")
 	}
+	ldapPort := starttls == "ldap" || j.Port == 636 || j.Port == 3269
+	if ldapPort && cfg.enabled("ldap") {
+		log("LDAP root DSE and anonymous bind")
+		sni := cfg.SNI
+		if sni == "" && net.ParseIP(j.Host) == nil {
+			sni = j.Host
+		}
+		lr, err := ldapscan.Scan(ctx, dialHost, j.Port, ldapscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, TLS: starttls == "", SNI: sni})
+		if err == nil {
+			r.LDAP = lr
+		} else {
+			log("LDAP: " + err.Error())
+		}
+		if starttls == "ldap" && r.LDAP != nil && r.LDAP.RootDSE && !r.LDAP.StartTLS {
+			// The root DSE does not list the StartTLS extension: skip the
+			// TLS probes, which would only time out.
+			r.Protocol = "ldap"
+			AssessLDAPOnly(&r)
+			log("done, grade " + r.Grade)
+			return r
+		}
+	}
 	httpsPort := strings.Contains(portspec.Service[j.Port], "https") || j.Port == 443
 	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: cfg.SNI, StartTLS: starttls, Timeout: cfg.Timeout, Quick: cfg.Quick,
 		Safe: cfg.Safe, ProbeHTTP: httpsPort, FetchAIA: !cfg.NoAIA, ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays,
@@ -643,6 +684,13 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 	res, err := sc.Scan(ctx)
 	if err != nil {
 		r.Error = err.Error()
+		if (res == nil || len(res.CipherSuites) == 0 && len(res.Chains) == 0) && r.LDAP != nil {
+			// LDAP answered but TLS failed (typically no StartTLS).
+			r.Protocol = "ldap"
+			AssessLDAPOnly(&r)
+			log("done, grade " + r.Grade)
+			return r
+		}
 		if res == nil || len(res.CipherSuites) == 0 && len(res.Chains) == 0 {
 			if isConnErr(err) {
 				r.Protocol = "closed"
@@ -780,6 +828,8 @@ func schemeTarget(spec string) (host, realm string, port int, proto string, ok b
 		proto, port, rest = "nts", 4460, spec[6:]
 	case strings.HasPrefix(l, "ipmi://"):
 		proto, port, rest = "ipmi", 623, spec[7:]
+	case strings.HasPrefix(l, "vnc://"):
+		proto, port, rest = "vnc", 5900, spec[6:]
 	default:
 		return "", "", 0, "", false
 	}

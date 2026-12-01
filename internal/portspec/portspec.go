@@ -44,6 +44,7 @@ var Service = map[int]string{
 	623:   "ipmi (UDP)",
 	1194:  "openvpn",
 	4460:  "nts-ke",
+	5900:  "vnc",
 	51820: "wireguard (UDP)",
 	1443:  "https-alt",
 	2083:  "cpanel-https",
@@ -52,6 +53,7 @@ var Service = map[int]string{
 	2222:  "ssh-alt",
 	2376:  "docker-tls",
 	2484:  "oracle-tcps",
+	3268:  "ldap-gc (STARTTLS)",
 	3269:  "ldaps-gc",
 	3306:  "mysql (STARTTLS)",
 	3389:  "rdp (TLS)",
@@ -82,7 +84,7 @@ var CommonPorts = []int{21, 22, 25, 110, 143, 389, 443, 465, 587, 636, 853, 990,
 	1443, 2222, 3306, 3389, 5222, 5432, 5671, 5986, 6443, 8443, 8883, 9443}
 
 // UDP-only (or DNS) service ports that are not TLS/SSH.
-var nonTLS = map[int]bool{53: true, 88: true, 161: true, 445: true, 500: true, 623: true, 1194: true, 4500: true, 51820: true}
+var nonTLS = map[int]bool{53: true, 88: true, 161: true, 445: true, 500: true, 623: true, 1194: true, 4500: true, 5900: true, 51820: true}
 
 // TLSPorts returns every TLS, STARTTLS and SSH port ("tls" keyword).
 func TLSPorts() []int {

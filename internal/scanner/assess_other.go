@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/rom/qcertchecker/internal/certinfo"
+	"github.com/rom/qcertchecker/internal/ldapscan"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/vncscan"
 )
 
 // rdpFindings rates an RDP server's security-layer negotiation.
@@ -611,4 +613,92 @@ func AssessIPMI(s *model.ServiceResult) {
 	}
 	s.Quantum = &model.QuantumSummary{Verdict: "IPMI 2.0 (RMCP+) uses password-derived HMAC-SHA1/SHA256 and AES-128 keys; there is no public-key exchange to break, but the scheme's weakness is offline password cracking."}
 	finishGraded(s, f, nil, nil)
+}
+
+// AssessVNC rates the security types a VNC server offers.
+func AssessVNC(s *model.ServiceResult) {
+	r := s.VNC
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "vnc", Title: title, Detail: detail})
+	}
+	by := map[string][]string{}
+	for _, t := range r.Security {
+		by[t.Rating] = append(by[t.Rating], t.Name)
+	}
+	if l := by[vncscan.NoAuth]; len(l) > 0 {
+		add(model.SevCritical, "VNC without authentication", strings.Join(l, ", ")+": anyone who can reach the port gets the desktop. Require a password and TLS.")
+	}
+	if l := by[vncscan.Cleartext]; len(l) > 0 {
+		add(model.SevHigh, "Unencrypted VNC security types offered", strings.Join(l, ", ")+": the session (screen and keystrokes) is not encrypted, and classic VNC authentication uses DES with passwords truncated to 8 characters, open to offline cracking from a captured challenge. Use VeNCrypt X509* types or tunnel VNC over SSH or a VPN.")
+	}
+	if l := by[vncscan.AnonTLS]; len(l) > 0 {
+		add(model.SevMedium, "VNC over anonymous TLS", strings.Join(l, ", ")+": the session is encrypted but the server is not authenticated, so a man in the middle can intercept it. Prefer X509 types with a trusted certificate.")
+	}
+	if l := by[vncscan.Proprietary]; len(l) > 0 {
+		add(model.SevLow, "Proprietary VNC encryption", strings.Join(l, ", ")+": vendor-specific schemes; Apple DH and UltraVNC MS-Logon II use small Diffie-Hellman groups.")
+	}
+	if l := by[vncscan.CertTLS]; len(l) > 0 && len(by[vncscan.NoAuth])+len(by[vncscan.Cleartext]) == 0 {
+		add(model.SevOK, "VNC with certificate-authenticated TLS", strings.Join(l, ", ")+".")
+	}
+	if r.Version == "3.3" {
+		add(model.SevLow, "Old RFB protocol 3.3", "The server cannot offer a choice of security types.")
+	}
+	if r.Error != "" {
+		add(model.SevInfo, "VNC server refused the connection", r.Error)
+	}
+	add(model.SevInfo, "VNC exposed on the network", "Remote desktop services are a common entry point; restrict access to a VPN or management network.")
+	s.Quantum = &model.QuantumSummary{Verdict: "VNC has no post-quantum options; tunnel it over SSH or a VPN with a hybrid key exchange."}
+	finishGraded(s, f, nil, nil)
+}
+
+func ldapFindings(r *model.LDAPResult, tlsOK bool) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "ldap", Title: title, Detail: detail})
+	}
+	if !r.OverTLS && !tlsOK {
+		add(model.SevHigh, "LDAP without StartTLS", "The server does not offer or complete StartTLS, so binds (passwords) and directory data travel in clear text unless LDAPS (636) is used.")
+	}
+	if slices.Contains(r.Versions, "LDAPv2") {
+		add(model.SevLow, "LDAPv2 supported", "LDAPv2 is historic (RFC 3494) and lacks StartTLS and SASL security layers.")
+	}
+	for _, m := range r.SASLMechanisms {
+		switch strings.ToUpper(m) {
+		case "PLAIN", "LOGIN":
+			if !r.OverTLS {
+				add(model.SevLow, "SASL "+strings.ToUpper(m)+" offered on a clear-text port", "Clients must use StartTLS before this mechanism, or the password is sent in the clear.")
+			}
+		case "DIGEST-MD5", "CRAM-MD5":
+			add(model.SevLow, "SASL "+strings.ToUpper(m)+" offered", "Deprecated (RFC 6331 / MD5-based); prefer SCRAM-SHA-256, GSSAPI or EXTERNAL over TLS.")
+		}
+	}
+	switch {
+	case r.AnonymousBind == "accepted" && !r.OverTLS:
+		add(model.SevInfo, "Anonymous simple bind accepted on a clear-text port", "Anonymous binds are allowed (RFC 4513). This does not show whether authenticated simple binds without TLS are refused.")
+	case strings.HasPrefix(r.AnonymousBind, "strongerAuthRequired") || strings.HasPrefix(r.AnonymousBind, "confidentialityRequired"):
+		add(model.SevOK, "Clear-text simple binds refused", "The server answered the anonymous bind with "+r.AnonymousBind+", consistent with LDAP signing / TLS being required.")
+	}
+	if r.ActiveDirectory {
+		add(model.SevInfo, "Verify LDAP signing and channel binding are enforced (Active Directory)", "Enforcement cannot be verified without credentials. Set 'Domain controller: LDAP server signing requirements' to Require signing and LdapEnforceChannelBinding=2 (ADV190023); Windows Server 2025 enforces signing by default on new domains.")
+		for _, l := range []struct{ what, v string }{{"Domain", r.DomainLevel}, {"Forest", r.ForestLevel}} {
+			n := ldapscan.ADLevelNumber(l.v)
+			switch {
+			case n >= 0 && n <= 4:
+				add(model.SevMedium, "Active Directory "+strings.ToLower(l.what)+" functional level "+l.v, "Functional levels below 2012 keep legacy behaviour (e.g. no Kerberos armoring or Protected Users protections); raise them to Windows Server 2016 or later.")
+			case n == 5 || n == 6:
+				add(model.SevLow, "Active Directory "+strings.ToLower(l.what)+" functional level "+l.v, "Windows Server 2012/2012 R2 are out of support; raise the functional level to 2016 or later.")
+			}
+		}
+	}
+	if r.DNSHostName != "" || len(r.NamingContexts) > 0 {
+		add(model.SevInfo, "Directory details readable anonymously (root DSE)", strings.TrimSpace(r.DNSHostName+" "+strings.Join(r.NamingContexts, "; ")))
+	}
+	return f
+}
+
+// AssessLDAPOnly grades an LDAP server whose TLS could not be analysed.
+func AssessLDAPOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "Without TLS, LDAP traffic has no cryptographic protection at all."}
+	finishGraded(s, ldapFindings(s.LDAP, false), nil, nil)
 }

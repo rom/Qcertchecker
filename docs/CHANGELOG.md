@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Added
+- **VNC checks** (TCP 5900–5903, `vnc://`): RFB version, security types
+  and VeNCrypt subtypes, rated from no authentication to
+  certificate-authenticated TLS. Never authenticates.
+- **LDAP checks** (389/3268 STARTTLS, 636/3269 LDAPS): anonymous root DSE
+  (versions, SASL mechanisms, StartTLS, AD functional levels) and the
+  anonymous-bind result, alongside the TLS analysis. Port 3268 is added as
+  LDAP STARTTLS.
 - **NTS checks** (TCP 4460, `nts://`): TLS analysis with ALPN `ntske/1`,
   plus a real NTS-KE request (next protocol, negotiated and accepted AEAD
   algorithms, cookies, NTP server/port). Flags TLS < 1.3, a missing

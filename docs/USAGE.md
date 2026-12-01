@@ -33,6 +33,8 @@ Flags may appear before or after targets.
 | `doq://host` | DNS over QUIC on UDP 853 |
 | `nts://host[:port]`, `host:4460` | NTS key establishment (TLS 1.3, ALPN `ntske/1`) |
 | `ipmi://host[:port]`, `host:623` | IPMI / BMC (UDP) |
+| `vnc://host[:port]`, `host:5900`–`5903` | VNC (RFB) security types |
+| `ldap://host`, `host:389`, `host:3268`, `ldaps://host`, `host:636`, `host:3269` | TLS (STARTTLS or LDAPS) plus LDAP root DSE and anonymous-bind checks |
 | `10.0.0.0/28`, `10.0.0.1-20`, `10.0.0.*`, `2001:db8::1-2001:db8::ff` | ranges |
 
 Use `--targets-file FILE` (or `-iL`) to read targets one per line (`-` reads
@@ -42,8 +44,8 @@ stdin; `#` starts a comment).
 
 | Flag | Default | Description |
 |---|---|---|
-| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500, IPMI UDP 623, OpenVPN 1194 and WireGuard UDP 51820) |
-| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `nts`, `ipmi`, `mail`. A skipped endpoint is listed with "… checks disabled" |
+| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500, IPMI UDP 623, OpenVPN 1194, VNC 5900 and WireGuard UDP 51820) |
+| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `nts`, `ipmi`, `vnc`, `ldap`, `mail`. A skipped endpoint is listed with "… checks disabled" |
 | `--krb-realm` / `--krb-user` | derived / `Administrator`, then `krbtgt` | Kerberos realm and principal used for the AS-REQ probes |
 | `--snmp-communities` | `public` | comma-separated SNMPv1/v2c community strings to try (read-only GetRequest for sysDescr) |
 | `--wg-config` | | WireGuard client configuration (wg-quick format) for an authenticated handshake check |
@@ -345,6 +347,42 @@ Capabilities* request is sent, as management tools and nmap's
 | Check that cipher suite 0 is disabled (**not tested**, it would need an authentication attempt) | info |
 | BMC vendor (from the IANA enterprise number) | info |
 
+## VNC and LDAP ratings
+
+**VNC (RFB, RFC 6143)**
+
+The scanner reads the protocol version and the security types offered
+before authentication. For VeNCrypt it also reads the subtype list. It
+never authenticates.
+
+| Finding | Severity |
+|---|---|
+| Security type None, or VeNCrypt TLSNone / X509None (no authentication) | critical |
+| VNC Authentication (DES, 8-character passwords), RA2ne, Tight, Ultra, VeNCrypt Plain, Unix Login: session or password not encrypted | high |
+| Anonymous TLS (type 18, VeNCrypt TLS*): encrypted, but the server isn't authenticated | medium |
+| Proprietary schemes (Apple DH, MS-Logon II, RA2) | low |
+| RFB 3.3 only | low |
+| Certificate-authenticated TLS (VeNCrypt X509*) without weak types | ok |
+| VNC exposed | info |
+
+**LDAP**
+
+On 389 and 3268 the root DSE is read in clear text, before STARTTLS. On
+636 and 3269 it's read over TLS. The scanner also sends an anonymous simple
+bind (empty name and password, RFC 4513). Nothing below the root DSE is
+read, and no credentials are sent. If the root DSE doesn't advertise
+StartTLS, the TLS probes are skipped.
+
+| Finding | Severity |
+|---|---|
+| No StartTLS on a clear-text port | high |
+| Active Directory domain/forest functional level 2008 R2 or older | medium |
+| Functional level 2012 / 2012 R2 | low |
+| LDAPv2, SASL DIGEST-MD5 / CRAM-MD5, SASL PLAIN/LOGIN on a clear-text port | low |
+| Clear-text simple binds refused (`strongerAuthRequired`) | ok |
+| Anonymous bind accepted; root DSE readable | info |
+| Active Directory: verify LDAP signing and channel binding are enforced. This can't be tested without credentials | info |
+
 **Certificate chain**
 
 | Finding | Severity |
@@ -438,9 +476,7 @@ anyone who can reach it can make the host scan arbitrary targets.
 Not implemented yet. These are the crypto-bearing services where scanning
 pays off most:
 
-- **VNC (TCP 5900)**: security types None or VNC-auth (DES).
-- **LDAP signing / channel binding**, **MSSQL (TDS) TLS (TCP 1433)**,
-  **MongoDB / Redis TLS**, **RadSec (TCP 2083)**.
+- **MSSQL (TDS) TLS (TCP 1433)**, **MongoDB / Redis TLS**, **RadSec (TCP 2083)**.
 - **DNS records that protect TLS**: CAA (restricts which CAs may issue),
   DANE/TLSA for SMTP and HTTPS. The DNS client in `internal/dnsscan` makes
   these straightforward next steps.

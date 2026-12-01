@@ -24,6 +24,9 @@ func AssessTLS(s *model.ServiceResult) {
 	if s.NTS != nil {
 		f = append(f, ntsFindings(s.NTS, s.TLS)...)
 	}
+	if s.LDAP != nil {
+		f = append(f, ldapFindings(s.LDAP, true)...)
+	}
 	add := func(sev model.Severity, cat, title, detail string) {
 		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
 	}

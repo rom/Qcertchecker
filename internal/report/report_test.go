@@ -42,6 +42,8 @@ func sample() *model.ScanResult {
 			{Host: "example.com", Port: 443, Protocol: "quic", QUIC: &model.QUICResult{Versions: []string{"QUIC v1 (RFC 9000)", "draft-29"}, Handshake: true, ALPN: "h3",
 				TransportParams: map[string]string{"max_idle_timeout": "30000 ms"}}},
 			{Host: "time.example.com", Port: 4460, Protocol: "nts", NTS: &model.NTSResult{NextProtocols: []string{"NTPv4"}, AEAD: "AEAD_AES_SIV_CMAC_256", Cookies: 8, CookieSize: 100}},
+			{Host: "vnc.example.com", Port: 5900, Protocol: "vnc", VNC: &model.VNCResult{Version: "3.8", Security: []model.VNCSecurity{{ID: 1, Name: "None", Rating: "no authentication"}}}},
+			{Host: "dc1.example.com", Port: 389, Protocol: "ldap", LDAP: &model.LDAPResult{RootDSE: true, Vendor: "Microsoft Active Directory", Versions: []string{"LDAPv3"}, DomainLevel: "Windows Server 2016"}},
 			{Host: "bmc.example.com", Port: 623, Protocol: "ipmi", IPMI: &model.IPMIResult{IPMI20: true, AuthTypes: []string{"MD5"}, AnonymousLogin: true, Vendor: "Supermicro"}},
 		},
 		Files: []model.FileResult{{Name: "a.pem", Size: 10, Format: "PEM", Items: []model.CertInfo{cert}, Errors: []string{"bad block"}}},
@@ -62,7 +64,7 @@ func TestAllFormats(t *testing.T) {
 		switch f {
 		case "json":
 			var back model.ScanResult
-			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 13 {
+			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 15 {
 				t.Fatalf("json roundtrip: %v", err)
 			}
 		case "html":
@@ -71,7 +73,8 @@ func TestAllFormats(t *testing.T) {
 			}
 			if !strings.Contains(out, "X25519MLKEM768") || !strings.Contains(out, "mlkem768x25519-sha256") || !strings.Contains(out, "DNSSEC: example.com") || !strings.Contains(out, "NAT-T") || !strings.Contains(out, "RDP security negotiation") ||
 				!strings.Contains(out, "&lt;public&gt;") || !strings.Contains(out, "<h3>OpenVPN</h3>") || !strings.Contains(out, "AAAA&#43;bbb=") || !strings.Contains(out, "max_idle_timeout") ||
-				!strings.Contains(out, "<h3>NTS-KE</h3>") || !strings.Contains(out, "Supermicro") {
+				!strings.Contains(out, "<h3>NTS-KE</h3>") || !strings.Contains(out, "Supermicro") ||
+				!strings.Contains(out, "<h3>VNC</h3>") || !strings.Contains(out, "Microsoft Active Directory") {
 				t.Fatal("html missing content")
 			}
 		case "pdf":

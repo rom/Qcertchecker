@@ -604,6 +604,8 @@ type ServiceResult struct {
 	QUIC      *QUICResult      `json:"quic,omitempty"`
 	NTS       *NTSResult       `json:"nts,omitempty"`
 	IPMI      *IPMIResult      `json:"ipmi,omitempty"`
+	VNC       *VNCResult       `json:"vnc,omitempty"`
+	LDAP      *LDAPResult      `json:"ldap,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`
@@ -878,4 +880,36 @@ type IPMIResult struct {
 	KGSet                  bool     `json:"kgSet,omitempty"` // BMC key (KG) is non-zero
 	OEMID                  int      `json:"oemId,omitempty"`
 	Vendor                 string   `json:"vendor,omitempty"`
+}
+
+// VNCResult is what a VNC (RFB) server offers before authentication.
+type VNCResult struct {
+	Version  string        `json:"version"`
+	Security []VNCSecurity `json:"security,omitempty"`
+	Error    string        `json:"error,omitempty"` // server's failure reason
+}
+
+// VNCSecurity is one offered security type (or VeNCrypt subtype).
+type VNCSecurity struct {
+	ID     int    `json:"id"`
+	Name   string `json:"name"`
+	Rating string `json:"rating"` // no authentication, weak, unencrypted, anonymous TLS, certificate TLS, proprietary encryption
+}
+
+// LDAPResult is an LDAP server's rootDSE and anonymous-bind behaviour.
+type LDAPResult struct {
+	OverTLS         bool     `json:"overTls,omitempty"` // queried over LDAPS
+	RootDSE         bool     `json:"rootDse"`
+	Versions        []string `json:"versions,omitempty"`
+	SASLMechanisms  []string `json:"saslMechanisms,omitempty"`
+	StartTLS        bool     `json:"startTls,omitempty"` // advertised extension
+	NamingContexts  []string `json:"namingContexts,omitempty"`
+	Vendor          string   `json:"vendor,omitempty"`
+	ActiveDirectory bool     `json:"activeDirectory,omitempty"`
+	DomainLevel     string   `json:"domainLevel,omitempty"`
+	ForestLevel     string   `json:"forestLevel,omitempty"`
+	DCLevel         string   `json:"dcLevel,omitempty"`
+	DNSHostName     string   `json:"dnsHostName,omitempty"`
+	AnonymousBind   string   `json:"anonymousBind,omitempty"` // "accepted" or the result code
+	Error           string   `json:"error,omitempty"`
 }
