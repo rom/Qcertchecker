@@ -20,9 +20,7 @@ func caaRDATA(flags byte, tag, value string) []byte {
 }
 
 func TestCAATreeClimbing(t *testing.T) {
-	fakeAD = true
-	defer func() { fakeAD = false }()
-	addr := fakeDNS(t, func(name string, qtype, _ uint16, _ bool) (int, bool, []RR, []RR) {
+	addr := fakeDNSWith(t, true, func(name string, qtype, _ uint16, _ bool) (int, bool, []RR, []RR) {
 		if qtype == TypeCAA && name == "example.com." {
 			return 0, true, []RR{
 				mkRR(name, TypeCAA, caaRDATA(0, "issue", "letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/1")),
