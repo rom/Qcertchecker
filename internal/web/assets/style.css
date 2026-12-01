@@ -302,6 +302,7 @@ button.secondary:hover { background: var(--bg-elev); }
 }
 .empty { color: var(--text-dim); font-style: italic; padding: 12px 0; }
 .error { color: var(--red); font-weight: 600; word-break: break-word; }
+p.error { font-size: .85rem; margin: 4px 0 8px; }
 
 .summary { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0 14px; }
 .stat {
