@@ -1143,7 +1143,7 @@
     if (w && sevRank(w) < 2) meta.push(el("span", { title: _t("Worst finding") }, sevPill(w)));
     meta.push(...sevCountPills(s.findings));
     const nv = vulnCount(s);
-    if (nv) meta.push(el("span", { class: "vstat vs-bad", text: _t("{n} vulnerable", { n: nv }), title: _t("Confirmed vulnerabilities") }));
+    if (nv) meta.push(el("span", { class: "vstat vs-bad", text: _n("{n} vulnerability", "{n} vulnerabilities", nv), title: _t("Confirmed vulnerabilities") }));
     const nch = changedCount(s);
     if (nch) {
       const serious = svcCerts(s).some((c) => changeSerious(c.change));
@@ -1179,7 +1179,7 @@
         const vs = s.tls.vulnerabilities;
         const nInc = vs.filter((v) => v.status === "inconclusive").length;
         body.appendChild(subCollapsible(
-          [_t("Vulnerabilities") + " ", nv ? el("span", { class: "vstat vs-bad", text: _t("{n} vulnerable", { n: nv }) }) : el("span", { class: "vstat vs-ok", text: _t("none vulnerable") })],
+          [_t("Vulnerabilities") + " ", nv ? el("span", { class: "vstat vs-bad", text: _n("{n} vulnerability", "{n} vulnerabilities", nv) }) : el("span", { class: "vstat vs-ok", text: _t("none vulnerable") })],
           vs.length + (nInc ? ", " + _t("{n} inconclusive", { n: nInc }) : ""), true, vulnTable(vs, key)));
       }
       if (s.tls) appendKids(body, tlsSection(s.tls, key));
@@ -1614,18 +1614,25 @@
     this.poll();
   };
   JobView.prototype.poll = async function () {
+    this.timer = null;
     const id = this.id;
     let job;
+    this.busy = true;
+    const reqLang = LANG;
     try {
-      job = await api("api/jobs/" + encodeURIComponent(id) + "?lang=" + encodeURIComponent(LANG));
+      job = await api("api/jobs/" + encodeURIComponent(id) + "?lang=" + encodeURIComponent(reqLang));
     } catch (e) {
+      this.busy = false;
       if (id !== this.id) return;
       this.error("Could not fetch job {id}: {err}", { id, err: e.message });
       if (this.o.onEnd) this.o.onEnd(null);
       return;
     }
+    this.busy = false;
     if (id !== this.id) return;
+    job._lang = reqLang;
     this.update(job);
+    if (job.status !== "running" && reqLang !== LANG) { this.lastSig = ""; this.poll(); return; } // language changed mid-request
     if (job.status === "running") {
       this.timer = setTimeout(() => this.poll(), 700);
     } else if (this.o.onEnd) {
@@ -1637,7 +1644,7 @@
   JobView.prototype.refresh = function () {
     if (!this.id) return;
     this.lastSig = "";
-    if (!this.timer) this.poll();
+    if (!this.timer && !this.busy) this.poll();
   };
   JobView.prototype.update = function (job) {
     const o = this.o;
@@ -1664,7 +1671,7 @@
     else if (job.status === "cancelled") this.error("Scan cancelled — showing the results collected so far.");
     this.lastJob = job;
     const r = job.result;
-    const sig = job.status + "|" + (r ? ((r.services || []).length + "/" + (r.files || []).length + "/" + (r.mail || []).length + "/" + (r.stats ? 1 : 0)) : "none");
+    const sig = (job._lang || "") + "|" + job.status + "|" + (r ? ((r.services || []).length + "/" + (r.files || []).length + "/" + (r.mail || []).length + "/" + (r.stats ? 1 : 0)) : "none");
     if (sig !== this.lastSig) {
       this.lastSig = sig;
       if (r) renderResult(o.results, r);
@@ -1703,8 +1710,10 @@
   // other value selects a :root[data-theme="…"] block in style.css.
   const THEMES = [["system", N_("System")], ["light", N_("Light")], ["dark", N_("Dark")], ["spring", N_("Spring")], ["autumn", N_("Autumn")],
     ["sky", N_("Sky")], ["desert", N_("Desert")], ["green", N_("Green console")], ["amber", N_("Amber console")], ["contrast", N_("High contrast")]];
+  let THEME = "system";
   function applyTheme(t) {
     if (!THEMES.some((x) => x[0] === t)) t = "system";
+    THEME = t;
     if (t === "system") document.documentElement.removeAttribute("data-theme");
     else document.documentElement.setAttribute("data-theme", t);
     $("theme-select").value = t;
@@ -1734,7 +1743,9 @@
       }
       if (n.nodeType !== 1) return;
       if (n.hasAttribute("data-i18n-skip") || /^(SCRIPT|STYLE|CODE|PRE)$/.test(n.tagName)) return;
+      const skipA = (n.getAttribute("data-i18n-skip-attrs") || "").split(/\s+/);
       for (const a of ATTRS) {
+        if (skipA.includes(a)) continue;
         const v = n.getAttribute(a);
         if (v && /[A-Za-z]{2}/.test(v)) STATIC.push({ el: n, attr: a, id: v.replace(/\s+/g, " ").trim() });
       }
@@ -1776,7 +1787,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.severities", "ref.quantum", "ref.protocols", "ref.rdpikedns", "ref.cache", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -1798,11 +1809,15 @@
     $("lang-select").value = LANG;
     applyStatic();
     fillSelect($("theme-select"), THEMES.map(([v, l]) => [v, _t(l)]));
+    $("theme-select").value = THEME;
     renderReference();
     if (!initial) { sayAll(); for (const f of relang) f(); }
   }
   fillSelect($("lang-select"), Object.keys(CATALOGS).map((k) => [k, CATALOGS[k].name || k]));
   $("lang-select").addEventListener("change", (e) => { store("lang", e.target.value); setLang(e.target.value); });
+  collectStatic(document.body);
+  applyTheme(load("theme") || "system");
+  setLang(pickLang(), true);
 
   // ---------------------------------------------------------------- version
   api("api/version").then((v) => { if (v && v.version) $("version").textContent = v.version; }).catch(() => {});
