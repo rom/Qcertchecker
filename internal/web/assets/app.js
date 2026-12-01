@@ -860,10 +860,10 @@
   }
 
   // ------------------------------------------------- RDP / IKE / DNS(SEC)
-  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard" };
+  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard", nts: "NTS", ipmi: "IPMI" };
   // UDP-only protocols: the card header shows "port/udp" so a QUIC card is
   // distinguishable from the TCP (TLS) card of the same host:port.
-  const UDP_PROTOS = new Set(["quic", "wireguard"]);
+  const UDP_PROTOS = new Set(["quic", "wireguard", "ipmi"]);
   const protoName = (p) => PROTO_NAMES[p] || _v("proto", p || "unknown");
   function protoPill(p) {
     return el("span", { class: "proto proto-svc proto-" + (PROTO_NAMES[p] ? p : "other"), text: protoName(p) });
@@ -1137,6 +1137,54 @@
     return sub("QUIC", null, out);
   }
 
+  // ------------------------------------------------------------ NTS
+  const NTS_MANDATORY = "AEAD_AES_SIV_CMAC_256"; // RFC 8915 §5.1
+  function ntsBox(n) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(textCell(_t("Next protocols"), isArr(n.nextProtocols) ? n.nextProtocols.join(", ") : ""));
+    const c = typeof n.cookies === "number" ? n.cookies : null;
+    g.appendChild(textCell(_t("Cookies"), c === null ? "" : fmtNum(c), c === null ? "" : c === 0 ? "v-bad" : c < 8 ? "v-warn" : "v-good",
+      _t("Cookies handed out by NTS-KE; RFC 8915 recommends 8 so a client can make 8 requests without a new handshake")));
+    if (n.cookieSize) g.appendChild(textCell(_t("Cookie size"), _t("{n} bytes", { n: fmtNum(n.cookieSize) })));
+    const kv = kvList();
+    kv.add("AEAD", n.aead, "mono wrap-any");
+    kv.add(_t("NTP server"), n.ntpServer ? n.ntpServer + (n.ntpPort ? ":" + n.ntpPort : "") : (n.ntpPort ? _t("same host, port {p}", { p: n.ntpPort }) : null), "mono wrap-any");
+    const sup = n.aeadSupported || [];
+    const noMand = isArr(sup) && !sup.includes(NTS_MANDATORY);
+    kv.add(_t("AEAD algorithms supported"), isArr(sup) ? el("span", { class: "pill-row" }, sup.map((a) =>
+      el("span", { class: "vstat mono " + (a === NTS_MANDATORY ? "vs-ok" : "vs-na"), text: a }))) : null);
+    return sub("NTS", null, g, kv,
+      noMand ? el("p", { class: "note v-warn", text: _t("The mandatory algorithm {a} is not supported.", { a: NTS_MANDATORY }) }) : null,
+      n.warning ? el("p", { class: "note v-warn", text: n.warning }) : null,
+      n.error ? el("p", { class: "error", text: _t("NTS error: {err}", { err: n.error }) }) : null);
+  }
+
+  // ------------------------------------------------------------ IPMI
+  const IPMI_AUTH_CLS = { none: "vs-bad", password: "vs-bad", md2: "vs-warn", md5: "vs-warn" };
+  const ipmiAnon = (m) => !!m && !!(m.anonymousLogin || m.nullUsers);
+  function ipmiBox(m) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell("IPMI 1.5", !!m.ipmi15, { good: null }));
+    g.appendChild(kvCellNode("IPMI 2.0", m.ipmi20
+      ? el("span", { class: "v-warn", text: _t("yes"), title: _t("RAKP exposes password hashes, CVE-2013-4786 — advisory, not tested") })
+      : el("span", { text: _t("no") }), _t("RAKP exposes password hashes, CVE-2013-4786 — advisory, not tested")));
+    g.appendChild(boolCell(_t("Anonymous login"), !!m.anonymousLogin, { good: false, tip: _t("The BMC accepts a login with an empty user name and password") }));
+    g.appendChild(boolCell(_t("Null user names"), !!m.nullUsers, { good: false, tip: _t("Users with an empty name are enabled") }));
+    g.appendChild(boolCell(_t("Named users"), !!m.nonNullUsers, { good: null }));
+    g.appendChild(boolCell(_t("Per-message authentication disabled"), !!m.perMessageAuthDisabled, { good: false, bad: "warn" }));
+    g.appendChild(boolCell(_t("User-level authentication disabled"), !!m.userAuthDisabled, { good: false, bad: "warn" }));
+    g.appendChild(boolCell(_t("KG (BMC key) set"), !!m.kgSet, { good: null, tip: _t("A non-default KG key is configured for IPMI 2.0 sessions") }));
+    const kv = kvList();
+    kv.add(_t("Authentication types"), isArr(m.authTypes) ? el("span", { class: "pill-row" }, m.authTypes.map((a) =>
+      el("span", { class: "vstat " + (IPMI_AUTH_CLS[String(a).toLowerCase()] || "vs-na"), text: a }))) : null);
+    if (m.channel !== undefined && m.channel !== null) kv.add(_t("Channel"), String(m.channel));
+    kv.add(_t("Vendor"), m.vendor ? [m.vendor, m.oemId ? el("span", { class: "v-unk", text: " (OEM " + m.oemId + ")" }) : null] : (m.oemId ? "OEM " + m.oemId : null));
+    return sub("IPMI", null, g, kv,
+      m.ipmi20 ? el("p", { class: "note v-warn", text: _t("IPMI 2.0: RAKP exposes password hashes, CVE-2013-4786 — advisory, not tested.") }) : null,
+      el("p", { class: "note", text: _t("Only the unauthenticated capabilities query is sent; no session is opened.") }),
+      m.error ? el("p", { class: "error", text: _t("IPMI error: {err}", { err: m.error }) }) : null);
+  }
+
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
   function ikeBox(k, key) {
     const g = el("div", { class: "kv-grid" });
@@ -1398,6 +1446,11 @@
         ? el("span", { class: "vstat vs-ok", text: "PSK", title: _t("yes — post-quantum mitigation") })
         : el("span", { class: "vstat vs-warn", text: _t("no PSK"), title: _t("A preshared key is WireGuard's only protection against a future quantum computer") }));
     }
+    if (s.nts && typeof s.nts.cookies === "number" && s.nts.cookies < 8) meta.push(el("span", { class: "vstat " + (s.nts.cookies ? "vs-warn" : "vs-bad"), text: _n("{n} cookie", "{n} cookies", s.nts.cookies) }));
+    if (s.ipmi) {
+      if (s.ipmi.ipmi20) meta.push(el("span", { class: "vstat vs-warn", text: "IPMI 2.0", title: _t("RAKP exposes password hashes, CVE-2013-4786 — advisory, not tested") }));
+      if (ipmiAnon(s.ipmi)) meta.push(el("span", { class: "vstat vs-bad", text: _t("anonymous login") }));
+    }
     if (s.openvpn && s.openvpn.responded) meta.push(el("span", { class: "vstat vs-warn", text: _t("no tls-auth / tls-crypt"), title: _t("yes — control channel not HMAC-protected") }));
     if (s.snmp) {
       const comm = (s.snmp.v1Communities || []).concat(s.snmp.v2cCommunities || []);
@@ -1447,6 +1500,8 @@
       if (s.openvpn) body.appendChild(ovpnBox(s.openvpn));
       if (s.wireguard) body.appendChild(wgBox(s.wireguard));
       if (s.quic) body.appendChild(quicBox(s.quic, key));
+      if (s.nts) body.appendChild(ntsBox(s.nts));
+      if (s.ipmi) body.appendChild(ipmiBox(s.ipmi));
       if (s.tls && isArr(s.tls.vulnerabilities)) {
         const vs = s.tls.vulnerabilities;
         const nInc = vs.filter((v) => v.status === "inconclusive").length;
@@ -1581,7 +1636,7 @@
       for (const p of Object.keys(PROTO_NAMES)) {
         const n = byP[p] || 0;
         known += n;
-        if (n) add({ id: "proto:" + p, n, label: PROTO_TILE[p] || PROTO_NAMES[p], raw: true, tip: () => _n("{n} service detected as {p}", "{n} services detected as {p}", n, { p: PROTO_NAMES[p] }), svc: (s) => s.protocol === p });
+        if (n && p !== "ipmi") add({ id: "proto:" + p, n, label: PROTO_TILE[p] || PROTO_NAMES[p], raw: true, tip: () => _n("{n} service detected as {p}", "{n} services detected as {p}", n, { p: PROTO_NAMES[p] }), svc: (s) => s.protocol === p });
       }
       const other = svcs.length - known;
       if (other) add({ id: "proto:other", n: other, label: N_("closed / other"), tip: N_("Closed or disabled ports, errors or unknown protocols"), svc: (s) => !PROTO_NAMES[s.protocol] });
@@ -1607,6 +1662,13 @@
         const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
         const n = svcs.filter(pr).length;
         add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
+      }
+      if (byP.ipmi) {
+        const pr = (s) => s.protocol === "ipmi";
+        add({ id: "ipmi", n: byP.ipmi, label: N_("IPMI exposed"), tip: N_("IPMI (BMC) interfaces reachable on UDP 623"), cls: "stat-bad", svc: pr });
+        const an = (s) => ipmiAnon(s.ipmi);
+        const n = svcs.filter(an).length;
+        add({ id: "ipmi-anon", n, label: N_("IPMI anonymous login"), tip: N_("BMCs allowing anonymous login or null user names"), cls: n ? "stat-bad" : "stat-good", svc: an });
       }
       if (svcs.some((s) => s.wireguard && s.wireguard.authenticated)) {
         const pr = (s) => !!s.wireguard && !!s.wireguard.authenticated && !s.wireguard.psk;
@@ -2095,7 +2157,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.wgquic", "ref.ntsipmi", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -2134,8 +2196,8 @@
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
     "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
-    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic"];
+    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "check-nts", "check-ipmi", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {

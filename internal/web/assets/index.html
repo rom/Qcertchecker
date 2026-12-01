@@ -52,12 +52,14 @@
             <li><code>snmp://switch.example.com</code> — SNMP on UDP 161</li>
             <li><code>openvpn://vpn.example.com</code> (UDP 1194), <code>openvpn+tcp://vpn.example.com</code> (TCP 1194)</li>
             <li><code>wireguard://vpn.example.com</code> — WireGuard on UDP 51820</li>
+            <li><code>nts://time.example.com</code> — NTS key establishment (NTS-KE) on TCP 4460</li>
+            <li><code>ipmi://bmc.example.com</code> — IPMI (BMC) on UDP 623</li>
             <li><code>quic://www.example.com</code> or <code>h3://www.example.com</code> — QUIC / HTTP/3 on UDP 443; <code>doq://dns.example.com</code> — DNS over QUIC on UDP 853</li>
           </ul>
 
           <label for="ports">Ports</label>
           <input id="ports" type="text" placeholder="443,22" title="Ports to probe for targets without an explicit port: a list, 'common' or 'tls'">
-          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports · 'tls' = TLS/STARTTLS/SSH ports (~45) · 'all' = every known port including UDP 500/4500, 53, 88, 161, 445, 1194 and 51820</p>
+          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports · 'tls' = TLS/STARTTLS/SSH ports (~45) · 'all' = every known port including UDP 500/4500, 53, 88, 161, 445, 623, 1194 and 51820</p>
 
           <div class="grid2">
             <div>
@@ -143,6 +145,8 @@
               <label class="check" for="check-openvpn"><input id="check-openvpn" type="checkbox" value="openvpn" checked><span>OpenVPN</span></label>
               <label class="check" for="check-wireguard"><input id="check-wireguard" type="checkbox" value="wireguard" checked><span>WireGuard</span></label>
               <label class="check" for="check-quic"><input id="check-quic" type="checkbox" value="quic" checked><span>QUIC / HTTP/3</span></label>
+              <label class="check" for="check-nts"><input id="check-nts" type="checkbox" value="nts" checked><span>NTS</span></label>
+              <label class="check" for="check-ipmi"><input id="check-ipmi" type="checkbox" value="ipmi" checked><span>IPMI</span></label>
             </div>
             <p class="hint">Disabled services are skipped (their ports report “disabled”).</p>
             <label class="check" for="quic-443">
