@@ -158,6 +158,43 @@ Switch these off with `--disable wireguard,quic`.
   - The certificate chain is analysed like a TLS chain. ALPN, Retry and
     the server's transport parameters are reported.
 
+### NTS and IPMI
+Switch these off with `--disable nts,ipmi`.
+- **NTS** (Network Time Security key establishment, TCP 4460, or
+  `nts://host`):
+  - Full TLS analysis with ALPN `ntske/1`. NTS-KE must be TLS 1.3 only.
+  - A real NTS-KE request reports the next protocol (NTPv4), the
+    negotiated and accepted AEAD algorithms (AES-SIV-CMAC-256 is
+    mandatory), the cookies issued, and any NTP server/port redirect.
+- **IPMI** (BMCs such as iDRAC, iLO and Supermicro; UDP 623, or
+  `ipmi://host`):
+  - Only the standard, unauthenticated *Get Channel Authentication
+    Capabilities* request is sent. It reports the IPMI 1.5 / 2.0 support
+    and the authentication types the BMC advertises.
+  - Flags anonymous login, null user names, IPMI 1.5 *none*/password
+    authentication, per-message authentication being off, and an unset
+    BMC key.
+  - IPMI 2.0's RAKP password-hash exposure (CVE-2013-4786) and cipher
+    suite 0 are reported as advisories. They are never attempted.
+
+### VNC and LDAP
+Switch these off with `--disable vnc,ldap`.
+- **VNC** (TCP 5900–5903, or `vnc://host`):
+  - Reads the RFB version and the security types offered before login,
+    including the VeNCrypt subtypes.
+  - Flags no authentication, classic DES-based VNC auth and unencrypted
+    sessions, and anonymous TLS (open to a man in the middle).
+  - Never logs in.
+- **LDAP** (389/3268 with STARTTLS, 636/3269 LDAPS):
+  - Besides the TLS analysis, an anonymous root DSE read reports the LDAP
+    versions, SASL mechanisms and StartTLS support. For Active Directory
+    it also reports the domain, forest and DC functional levels.
+  - An anonymous bind shows whether clear-text simple binds are refused.
+  - Flags a missing StartTLS, LDAPv2, weak SASL mechanisms and old AD
+    functional levels.
+  - It reminds you to verify LDAP signing and channel binding, which
+    can't be tested without credentials.
+
 ### Intermediate certificates
 Served chains and uploaded bundles are both analysed:
 - **Missing intermediates** are detected and, like browsers do, fetched
@@ -329,6 +366,13 @@ qcertchecker smb://fs.corp.example kerberos://CORP.EXAMPLE@dc1.corp.example
 qcertchecker --quic www.example.com:443
 qcertchecker --wg-config test-peer.conf wireguard://vpn.example.com
 
+# VNC desktop and a domain controller (STARTTLS, LDAPS and global catalog)
+qcertchecker vnc://desk01.example
+qcertchecker -p 389,636,3268 dc1.corp.example
+
+# Time server (NTS) and a server's BMC
+qcertchecker nts://time.cloudflare.com ipmi://bmc01.mgmt.example
+
 # Switch (SNMP with extra communities) and an OpenVPN server
 qcertchecker --snmp-communities public,private snmp://sw1.example.com openvpn://vpn.example.com
 
@@ -399,6 +443,10 @@ internal/snmpscan     SNMPv3 engine discovery, SNMPv1/v2c community checks
 internal/ovpnscan     OpenVPN control channel: reset probe, TLS tunnelled over it
 internal/wgscan       WireGuard: Noise_IKpsk2 handshake initiation and response check
 internal/quicscan     QUIC v1 packet protection, version negotiation, handshakes via crypto/tls
+internal/ntsscan      NTS-KE (RFC 8915) request/response over TLS 1.3
+internal/ipmiscan     IPMI Get Channel Authentication Capabilities (RMCP, UDP 623)
+internal/vncscan      VNC (RFB) version and security types, VeNCrypt subtypes
+internal/ldapscan     LDAP root DSE and anonymous bind (minimal BER client)
 internal/xcrypto      BLAKE2s, HMAC-BLAKE2s, ChaCha20-Poly1305 (not in the Go standard library)
 internal/chaincheck   chain analysis: missing intermediates (AIA), intermediate problems
 internal/i18n         translation catalogs (English, Swedish)

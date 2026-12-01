@@ -34,6 +34,9 @@ func (s *Scanner) openFlight(ctx context.Context, cfg helloConfig) (net.Conn, *s
 	if cfg.sni == "" {
 		cfg.sni = s.opts.SNI
 	}
+	if len(cfg.alpn) == 0 {
+		cfg.alpn = s.opts.ALPN
+	}
 	rec, err := buildClientHello(cfg)
 	if err != nil {
 		c.Close()

@@ -155,6 +155,28 @@ documents.
 - RFC 9369 (QUIC v2), RFC 8999 (version-independent properties), RFC 9114 (HTTP/3, ALPN h3), RFC 9250 (DNS over QUIC, ALPN doq).
 - Go `crypto/tls` QUICConn API (TLS 1.3 for QUIC).
 
+## NTS
+
+- RFC 8915 (Network Time Security for NTP): NTS-KE records, ALPN `ntske/1`, TLS 1.3 requirement, cookies, AEAD negotiation.
+- RFC 5297 (AES-SIV), RFC 8452 (AES-GCM-SIV); IANA "AEAD Algorithms" and "NTS Key Establishment Record Types" registries.
+
+## IPMI
+
+- Intelligent Platform Management Interface Specification v2.0 rev. 1.1: §13 (RMCP, RMCP+ and RAKP), §22.13 (Get Channel Authentication Capabilities).
+- CVE-2013-4786 (IPMI 2.0 RAKP password-hash disclosure), CVE-2013-4782 (cipher suite 0 authentication bypass), and Dan Farmer's "IPMI: Freight Train to Hell" (2013) and US-CERT TA13-207A (risks of BMCs on untrusted networks).
+- nmap `ipmi-version` script (the same unauthenticated discovery request).
+
+## VNC
+
+- RFC 6143 (The Remote Framebuffer Protocol): version handshake, security types, VNC Authentication.
+- VeNCrypt (as implemented by TigerVNC, libvncserver and QEMU): version 0.2 and subtypes 256–264.
+- IANA "RFB Security Types" registry; nmap `vnc-info`.
+
+## LDAP
+
+- RFC 4511 (LDAP protocol), RFC 4512 §5.1 (root DSE), RFC 4513 (authentication methods, anonymous and unauthenticated binds, StartTLS), RFC 4422 (SASL), RFC 6331 (DIGEST-MD5 to historic), RFC 3494 (LDAPv2 to historic).
+- Microsoft ADV190023 (LDAP channel binding and signing), "Domain controller: LDAP server signing requirements", and the [MS-ADTS] root DSE attributes (domainFunctionality, forestFunctionality, supportedCapabilities).
+
 ## Certificate chains
 
 - RFC 5280 §4.2.1.9 (basicConstraints, pathLen), §4.2.1.3 (keyUsage), §4.2.2.1 (AIA caIssuers), §6 (path validation).

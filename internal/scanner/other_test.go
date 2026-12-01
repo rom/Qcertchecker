@@ -236,3 +236,71 @@ func TestWireGuardQUICTargetsAndAssess(t *testing.T) {
 		}
 	}
 }
+
+func TestNTSIPMITargetsAndAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"nts://time.example", "ipmi://bmc.example", "time2.example:4460", "bmc2.example:623"}})
+	if err != nil || len(jobs) != 4 || jobs[0].Proto != "nts" || jobs[0].Port != 4460 || jobs[1].Proto != "ipmi" || jobs[1].Port != 623 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	s := model.ServiceResult{IPMI: &model.IPMIResult{IPMI15: true, IPMI20: true, AuthTypes: []string{"none", "MD5"}, AnonymousLogin: true, PerMessageAuthDisabled: true, Vendor: "Dell (iDRAC)", OEMID: 674}}
+	AssessIPMI(&s)
+	titles := findingTitles(s.Findings)
+	for _, w := range []string{"reachable", "RAKP", "cipher suite 0", "anonymous login", "'none'", "MD5", "per-message", "KG", "BMC vendor: Dell"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	if s.Grade == "A" || s.Grade == "A+" || s.Grade == "B" {
+		t.Errorf("ipmi grade %s", s.Grade)
+	}
+
+	n := model.ServiceResult{NTS: &model.NTSResult{AEAD: "AEAD_AES_128_GCM_SIV", AEADSupported: []string{"AEAD_AES_128_GCM_SIV"}, Cookies: 2}}
+	AssessNTSOnly(&n)
+	titles = findingTitles(n.Findings)
+	for _, w := range []string{"only 2 cookies", "Mandatory AEAD_AES_SIV_CMAC_256"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	tr := &model.TLSResult{Protocols: []model.ProtocolSupport{{Name: "TLS 1.2", Version: 0x0303, Supported: true}, {Name: "TLS 1.3", Version: 0x0304, Supported: true}}}
+	if !strings.Contains(findingTitles(ntsFindings(&model.NTSResult{AEAD: "x", Cookies: 8}, tr)), "NTS-KE accepts TLS 1.2") {
+		t.Error("TLS 1.2 on NTS-KE not flagged")
+	}
+}
+
+func TestVNCLDAPAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"vnc://desk.example", "desk2.example:5901", "dc.example:3268"}})
+	if err != nil || len(jobs) != 3 || jobs[0].Proto != "vnc" || jobs[0].Port != 5900 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	v := model.ServiceResult{VNC: &model.VNCResult{Version: "3.8", Security: []model.VNCSecurity{
+		{ID: 2, Name: "VNC Authentication (DES challenge)", Rating: "weak, unencrypted"}, {ID: 258, Name: "VeNCrypt TLSVnc", Rating: "anonymous TLS"}}}}
+	AssessVNC(&v)
+	titles := findingTitles(v.Findings)
+	for _, w := range []string{"Unencrypted VNC", "anonymous TLS", "exposed"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	none := model.ServiceResult{VNC: &model.VNCResult{Version: "3.8", Security: []model.VNCSecurity{{ID: 1, Name: "None", Rating: "no authentication"}}}}
+	AssessVNC(&none)
+	if none.Grade != "F" {
+		t.Errorf("VNC without auth graded %s", none.Grade)
+	}
+
+	l := model.ServiceResult{LDAP: &model.LDAPResult{RootDSE: true, ActiveDirectory: true, Versions: []string{"LDAPv2", "LDAPv3"},
+		SASLMechanisms: []string{"GSSAPI", "DIGEST-MD5", "PLAIN"}, DomainLevel: "Windows Server 2008 R2", ForestLevel: "Windows Server 2012 R2",
+		AnonymousBind: "accepted", DNSHostName: "dc1.corp.example"}}
+	AssessLDAPOnly(&l)
+	titles = findingTitles(l.Findings)
+	for _, w := range []string{"LDAP without StartTLS", "LDAPv2", "DIGEST-MD5", "SASL PLAIN offered on a clear-text port", "signing and channel binding",
+		"domain functional level Windows Server 2008 R2", "forest functional level Windows Server 2012 R2", "Anonymous simple bind", "root DSE"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	ok := ldapFindings(&model.LDAPResult{RootDSE: true, StartTLS: true, AnonymousBind: "strongerAuthRequired (8)"}, true)
+	if !strings.Contains(findingTitles(ok), "Clear-text simple binds refused") || strings.Contains(findingTitles(ok), "without StartTLS") {
+		t.Error(findingTitles(ok))
+	}
+}

@@ -2,12 +2,15 @@ package scanner
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/rom/qcertchecker/internal/certinfo"
+	"github.com/rom/qcertchecker/internal/ldapscan"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/vncscan"
 )
 
 // rdpFindings rates an RDP server's security-layer negotiation.
@@ -522,4 +525,180 @@ func quicFindings(r *model.QUICResult) []model.Finding {
 func AssessQUICOnly(s *model.ServiceResult) {
 	s.Quantum = &model.QuantumSummary{Verdict: "QUIC uses TLS 1.3; post-quantum readiness depends on the key-exchange groups, which could not be determined."}
 	finishGraded(s, quicFindings(s.QUIC), nil, nil)
+}
+
+func ntsFindings(r *model.NTSResult, t *model.TLSResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "nts", Title: title, Detail: detail})
+	}
+	if r.Error != "" {
+		add(model.SevHigh, "NTS-KE exchange failed", r.Error+". Clients cannot obtain NTS keys and cookies; they will fall back to unauthenticated NTP or fail.")
+		return f
+	}
+	if r.Cookies == 0 {
+		add(model.SevHigh, "NTS-KE issued no cookies", "Without cookies a client cannot send authenticated NTP requests.")
+	} else if r.Cookies < 8 {
+		add(model.SevLow, fmt.Sprintf("NTS-KE issued only %d cookies", r.Cookies), "RFC 8915 recommends eight, so a client can keep querying while packets are lost without re-running key establishment.")
+	}
+	if len(r.AEADSupported) > 0 && !slices.Contains(r.AEADSupported, "AEAD_AES_SIV_CMAC_256") {
+		add(model.SevMedium, "Mandatory AEAD_AES_SIV_CMAC_256 not supported", "RFC 8915 §5.1 requires it; clients that only implement it cannot connect. Accepted: "+strings.Join(r.AEADSupported, ", ")+".")
+	}
+	if r.NTPServer != "" || r.NTPPort != 0 {
+		add(model.SevInfo, "NTS-KE redirects NTP to another server or port", fmt.Sprintf("NTP server %q, port %d.", r.NTPServer, r.NTPPort))
+	}
+	if r.Warning != "" {
+		add(model.SevLow, "NTS-KE warning record", r.Warning)
+	}
+	if t != nil {
+		for _, p := range t.Protocols {
+			if p.Supported && p.Version < 0x0304 {
+				add(model.SevMedium, "NTS-KE accepts "+p.Name, "RFC 8915 §3 requires TLS 1.3 or later for NTS-KE.")
+			}
+		}
+	}
+	if len(f) == 0 {
+		add(model.SevOK, "NTS-KE works", fmt.Sprintf("%s negotiated, %d cookies of %d bytes issued.", r.AEAD, r.Cookies, r.CookieSize))
+	}
+	return f
+}
+
+// AssessNTSOnly grades an NTS-KE server whose TLS could not be analysed.
+func AssessNTSOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "NTS-KE keys are exported from TLS 1.3; post-quantum readiness depends on its key exchange, which could not be determined."}
+	finishGraded(s, ntsFindings(s.NTS, nil), nil, nil)
+}
+
+// AssessIPMI rates what an IPMI BMC advertises without authentication.
+func AssessIPMI(s *model.ServiceResult) {
+	r := s.IPMI
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "ipmi", Title: title, Detail: detail})
+	}
+	add(model.SevMedium, "IPMI reachable on the network", "A BMC has full control of the server (power, console, firmware). Keep IPMI on an isolated management network or VPN and never expose UDP 623 to untrusted networks.")
+	if r.IPMI20 {
+		add(model.SevHigh, "IPMI 2.0 RAKP exposes password hashes (CVE-2013-4786)", "By protocol design, a BMC sends a salted HMAC of a user's password to anyone who asks for a session with a valid user name, allowing offline cracking. It cannot be fixed by configuration: restrict network access, use long random BMC passwords, and disable unused accounts. (Not tested; this follows from IPMI 2.0 being enabled.)")
+		add(model.SevInfo, "Verify that IPMI cipher suite 0 is disabled", "Cipher suite 0 accepts any password on many BMCs (CVE-2013-4782 and vendor variants). It is not tested here, because testing requires an authentication attempt; check the BMC configuration (e.g. ipmitool lan print, 'Cipher Suite Priv Max').")
+	}
+	if r.AnonymousLogin {
+		add(model.SevHigh, "IPMI anonymous login enabled", "The BMC accepts a login with a null user name and null password. Disable it.")
+	}
+	if r.NullUsers {
+		add(model.SevHigh, "IPMI null user names enabled", "Accounts with an empty user name are allowed. Remove or disable them.")
+	}
+	for _, a := range r.AuthTypes {
+		switch a {
+		case "none":
+			add(model.SevHigh, "IPMI 1.5 authentication type 'none' offered", "IPMI 1.5 sessions can be opened without any authentication code.")
+		case "password":
+			add(model.SevHigh, "IPMI 1.5 straight-password authentication offered", "The password travels in clear text.")
+		case "MD2":
+			add(model.SevMedium, "IPMI 1.5 MD2 authentication offered", "MD2 is obsolete.")
+		case "MD5":
+			add(model.SevMedium, "IPMI 1.5 MD5 authentication offered", "IPMI 1.5 has no integrity for most messages and uses MD5; prefer IPMI 2.0 only, behind network restrictions.")
+		}
+	}
+	if r.PerMessageAuthDisabled {
+		add(model.SevMedium, "IPMI per-message authentication disabled", "IPMI 1.5 session messages after login are not authenticated and can be spoofed.")
+	}
+	if r.UserAuthDisabled {
+		add(model.SevMedium, "IPMI user-level authentication disabled", "User-level commands are accepted without authentication.")
+	}
+	if r.IPMI20 && !r.KGSet {
+		add(model.SevLow, "IPMI BMC key (KG) not set", "Without a KG key, the RMCP+ session keys depend only on the user password.")
+	}
+	if r.Vendor != "" {
+		add(model.SevInfo, "BMC vendor: "+r.Vendor, fmt.Sprintf("IANA enterprise number %d.", r.OEMID))
+	}
+	s.Quantum = &model.QuantumSummary{Verdict: "IPMI 2.0 (RMCP+) uses password-derived HMAC-SHA1/SHA256 and AES-128 keys; there is no public-key exchange to break, but the scheme's weakness is offline password cracking."}
+	finishGraded(s, f, nil, nil)
+}
+
+// AssessVNC rates the security types a VNC server offers.
+func AssessVNC(s *model.ServiceResult) {
+	r := s.VNC
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "vnc", Title: title, Detail: detail})
+	}
+	by := map[string][]string{}
+	for _, t := range r.Security {
+		by[t.Rating] = append(by[t.Rating], t.Name)
+	}
+	if l := by[vncscan.NoAuth]; len(l) > 0 {
+		add(model.SevCritical, "VNC without authentication", strings.Join(l, ", ")+": anyone who can reach the port gets the desktop. Require a password and TLS.")
+	}
+	if l := by[vncscan.Cleartext]; len(l) > 0 {
+		add(model.SevHigh, "Unencrypted VNC security types offered", strings.Join(l, ", ")+": the session (screen and keystrokes) is not encrypted, and classic VNC authentication uses DES with passwords truncated to 8 characters, open to offline cracking from a captured challenge. Use VeNCrypt X509* types or tunnel VNC over SSH or a VPN.")
+	}
+	if l := by[vncscan.AnonTLS]; len(l) > 0 {
+		add(model.SevMedium, "VNC over anonymous TLS", strings.Join(l, ", ")+": the session is encrypted but the server is not authenticated, so a man in the middle can intercept it. Prefer X509 types with a trusted certificate.")
+	}
+	if l := by[vncscan.Proprietary]; len(l) > 0 {
+		add(model.SevLow, "Proprietary VNC encryption", strings.Join(l, ", ")+": vendor-specific schemes; Apple DH and UltraVNC MS-Logon II use small Diffie-Hellman groups.")
+	}
+	if l := by[vncscan.CertTLS]; len(l) > 0 && len(by[vncscan.NoAuth])+len(by[vncscan.Cleartext]) == 0 {
+		add(model.SevOK, "VNC with certificate-authenticated TLS", strings.Join(l, ", ")+".")
+	}
+	if r.Version == "3.3" {
+		add(model.SevLow, "Old RFB protocol 3.3", "The server cannot offer a choice of security types.")
+	}
+	if r.Error != "" {
+		add(model.SevInfo, "VNC server refused the connection", r.Error)
+	}
+	add(model.SevInfo, "VNC exposed on the network", "Remote desktop services are a common entry point; restrict access to a VPN or management network.")
+	s.Quantum = &model.QuantumSummary{Verdict: "VNC has no post-quantum options; tunnel it over SSH or a VPN with a hybrid key exchange."}
+	finishGraded(s, f, nil, nil)
+}
+
+func ldapFindings(r *model.LDAPResult, tlsOK bool) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "ldap", Title: title, Detail: detail})
+	}
+	if !r.OverTLS && !tlsOK {
+		add(model.SevHigh, "LDAP without StartTLS", "The server does not offer or complete StartTLS, so binds (passwords) and directory data travel in clear text unless LDAPS (636) is used.")
+	}
+	if slices.Contains(r.Versions, "LDAPv2") {
+		add(model.SevLow, "LDAPv2 supported", "LDAPv2 is historic (RFC 3494) and lacks StartTLS and SASL security layers.")
+	}
+	for _, m := range r.SASLMechanisms {
+		switch strings.ToUpper(m) {
+		case "PLAIN", "LOGIN":
+			if !r.OverTLS {
+				add(model.SevLow, "SASL "+strings.ToUpper(m)+" offered on a clear-text port", "Clients must use StartTLS before this mechanism, or the password is sent in the clear.")
+			}
+		case "DIGEST-MD5", "CRAM-MD5":
+			add(model.SevLow, "SASL "+strings.ToUpper(m)+" offered", "Deprecated (RFC 6331 / MD5-based); prefer SCRAM-SHA-256, GSSAPI or EXTERNAL over TLS.")
+		}
+	}
+	switch {
+	case r.AnonymousBind == "accepted" && !r.OverTLS:
+		add(model.SevInfo, "Anonymous simple bind accepted on a clear-text port", "Anonymous binds are allowed (RFC 4513). This does not show whether authenticated simple binds without TLS are refused.")
+	case strings.HasPrefix(r.AnonymousBind, "strongerAuthRequired") || strings.HasPrefix(r.AnonymousBind, "confidentialityRequired"):
+		add(model.SevOK, "Clear-text simple binds refused", "The server answered the anonymous bind with "+r.AnonymousBind+", consistent with LDAP signing / TLS being required.")
+	}
+	if r.ActiveDirectory {
+		add(model.SevInfo, "Verify LDAP signing and channel binding are enforced (Active Directory)", "Enforcement cannot be verified without credentials. Set 'Domain controller: LDAP server signing requirements' to Require signing and LdapEnforceChannelBinding=2 (ADV190023); Windows Server 2025 enforces signing by default on new domains.")
+		for _, l := range []struct{ what, v string }{{"Domain", r.DomainLevel}, {"Forest", r.ForestLevel}} {
+			n := ldapscan.ADLevelNumber(l.v)
+			switch {
+			case n >= 0 && n <= 4:
+				add(model.SevMedium, "Active Directory "+strings.ToLower(l.what)+" functional level "+l.v, "Functional levels below 2012 keep legacy behaviour (e.g. no Kerberos armoring or Protected Users protections); raise them to Windows Server 2016 or later.")
+			case n == 5 || n == 6:
+				add(model.SevLow, "Active Directory "+strings.ToLower(l.what)+" functional level "+l.v, "Windows Server 2012/2012 R2 are out of support; raise the functional level to 2016 or later.")
+			}
+		}
+	}
+	if r.DNSHostName != "" || len(r.NamingContexts) > 0 {
+		add(model.SevInfo, "Directory details readable anonymously (root DSE)", strings.TrimSpace(r.DNSHostName+" "+strings.Join(r.NamingContexts, "; ")))
+	}
+	return f
+}
+
+// AssessLDAPOnly grades an LDAP server whose TLS could not be analysed.
+func AssessLDAPOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "Without TLS, LDAP traffic has no cryptographic protection at all."}
+	finishGraded(s, ldapFindings(s.LDAP, false), nil, nil)
 }

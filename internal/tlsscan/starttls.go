@@ -20,6 +20,7 @@ var DefaultStartTLS = map[int]string{
 	119:  "nntp",
 	143:  "imap",
 	389:  "ldap",
+	3268: "ldap",
 	587:  "smtp",
 	2525: "smtp",
 	3306: "mysql",
