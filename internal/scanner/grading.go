@@ -288,6 +288,9 @@ func deriveTLS(s *model.ServiceResult) ([]model.Finding, []gradeCap) {
 		default:
 			add(model.SevOK, "http", fmt.Sprintf("HSTS enabled (max-age %d days)", h.HSTSMaxAge/86400), h.HSTS)
 		}
+		if strings.Contains(h.AltSvc, "h3") {
+			add(model.SevInfo, "http", "HTTP/3 (QUIC) advertised via Alt-Svc", h.AltSvc+" — browsers will switch to QUIC on UDP; check it with --quic or a quic:// target.")
+		}
 		if h.HPKP {
 			add(model.SevInfo, "http", "HTTP Public Key Pinning header present", "HPKP is deprecated and ignored by browsers; a mistake can lock users out. Remove it.")
 		}

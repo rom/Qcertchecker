@@ -132,6 +132,7 @@ func (s *Scanner) probeHTTP(ctx context.Context) *model.HTTPInfo {
 	info.Server = resp.Header.Get("Server")
 	info.ContentEncoding = resp.Header.Get("Content-Encoding")
 	info.HPKP = resp.Header.Get("Public-Key-Pins") != ""
+	info.AltSvc = resp.Header.Get("Alt-Svc")
 	if h := resp.Header.Get("Strict-Transport-Security"); h != "" {
 		info.HSTS = h
 		for _, part := range strings.Split(h, ";") {

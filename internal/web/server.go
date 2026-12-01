@@ -25,6 +25,7 @@ import (
 	"github.com/rom/qcertchecker/internal/report"
 	"github.com/rom/qcertchecker/internal/scanner"
 	"github.com/rom/qcertchecker/internal/version"
+	"github.com/rom/qcertchecker/internal/wgscan"
 )
 
 //go:embed assets
@@ -214,6 +215,10 @@ type scanRequest struct {
 	KrbUser         string   `json:"krbUser"`
 	NoAIA           bool     `json:"noAia"`
 	SNMPCommunities []string `json:"snmpCommunities"`
+	// WGConfig is a wg-quick client configuration (contains a private key;
+	// it is used for this scan only and never stored or returned).
+	WGConfig string `json:"wgConfig"`
+	QUIC     bool   `json:"quic"`
 }
 
 // MaxConcurrency caps the parallel workers a GUI user may request.
@@ -266,6 +271,15 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		cfg.KrbUser = strings.TrimSpace(req.KrbUser)
 	}
 	cfg.NoAIA = cfg.NoAIA || req.NoAIA
+	if strings.TrimSpace(req.WGConfig) != "" {
+		wc, err := wgscan.ParseConfig(req.WGConfig)
+		if err != nil {
+			errJSON(w, http.StatusBadRequest, "%v", err)
+			return
+		}
+		cfg.WireGuard = wc
+	}
+	cfg.QUIC = cfg.QUIC || req.QUIC
 	if len(req.SNMPCommunities) > 0 {
 		if len(req.SNMPCommunities) > 20 {
 			errJSON(w, http.StatusBadRequest, "at most 20 SNMP communities")
@@ -294,14 +308,16 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusBadRequest, "protocol must be auto, tls or ssh")
 		return
 	}
-	cfg.MaxHosts = s.MaxTargets
+	cfg.MaxHosts = s.MaxTargets // 0 = target package default (65536 per spec)
 	jobs, err := scanner.Plan(cfg)
 	if err != nil {
 		errJSON(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	if len(jobs) > s.MaxTargets {
-		errJSON(w, http.StatusBadRequest, "scan expands to %d endpoints (limit %d)", len(jobs), s.MaxTargets)
+	if s.MaxTargets > 0 && len(jobs) > s.MaxTargets {
+		msg := fmt.Sprintf("scan expands to %d endpoints (%s), above the server limit of %d. Use fewer ports (e.g. 'common' instead of 'all') or a smaller range, or start the server with --max-endpoints %d (0 = no limit).",
+			len(jobs), describeJobs(jobs), s.MaxTargets, roundUp(len(jobs)))
+		errJSON(w, http.StatusBadRequest, "%s", i18n.Title(req.Lang, msg))
 		return
 	}
 	j := s.newJob("scan")
@@ -620,4 +636,18 @@ func (s *Server) handleCacheAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// describeJobs summarises a job list as "N hosts × M ports".
+func describeJobs(jobs []scanner.Job) string {
+	hosts, ports := map[string]bool{}, map[int]bool{}
+	for _, j := range jobs {
+		hosts[j.Host], ports[j.Port] = true, true
+	}
+	return fmt.Sprintf("%d hosts × %d ports", len(hosts), len(ports))
+}
+
+func roundUp(n int) int {
+	step := 1000
+	return (n + step - 1) / step * step
 }

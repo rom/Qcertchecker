@@ -6,6 +6,7 @@ package scanner
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"sort"
@@ -20,13 +21,16 @@ import (
 	"github.com/rom/qcertchecker/internal/model"
 	"github.com/rom/qcertchecker/internal/ovpnscan"
 	"github.com/rom/qcertchecker/internal/portspec"
+	"github.com/rom/qcertchecker/internal/quicscan"
 	"github.com/rom/qcertchecker/internal/rdpscan"
 	"github.com/rom/qcertchecker/internal/smbscan"
 	"github.com/rom/qcertchecker/internal/snmpscan"
 	"github.com/rom/qcertchecker/internal/sshscan"
 	"github.com/rom/qcertchecker/internal/target"
+	"github.com/rom/qcertchecker/internal/tlsreg"
 	"github.com/rom/qcertchecker/internal/tlsscan"
 	"github.com/rom/qcertchecker/internal/version"
+	"github.com/rom/qcertchecker/internal/wgscan"
 )
 
 // Config describes a scan.
@@ -62,9 +66,14 @@ type Config struct {
 	KrbRealm, KrbUser string
 	// SNMPCommunities are tried for SNMPv1/v2c read access (default "public").
 	SNMPCommunities []string
-	Timeout         time.Duration
-	Concurrency     int
-	MaxHosts        int
+	// WireGuard is an optional client configuration for authenticated
+	// WireGuard handshakes.
+	WireGuard *wgscan.Config
+	// QUIC adds a QUIC (HTTP/3, UDP) check for every TLS target on port 443.
+	QUIC        bool
+	Timeout     time.Duration
+	Concurrency int
+	MaxHosts    int
 	// Now overrides the clock for certificate checks (tests).
 	Now time.Time
 	// Dial overrides the network dialer (tests).
@@ -85,7 +94,7 @@ type Job struct {
 }
 
 // Checks lists the check families that can be enabled or disabled.
-var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "mail"}
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "mail"}
 
 func (c Config) enabled(check string) bool {
 	for _, d := range c.Disable {
@@ -136,6 +145,9 @@ func Plan(cfg Config) ([]Job, error) {
 			}
 			if host, realm, port, proto, ok := schemeTarget(spec); ok {
 				k := host + "|" + strconv.Itoa(port)
+				if proto == "quic" {
+					k += "|quic"
+				}
 				if !seen[k] {
 					seen[k] = true
 					jobs = append(jobs, Job{Input: spec, Host: host, Port: port, Proto: proto, Realm: realm})
@@ -196,6 +208,10 @@ func Plan(cfg Config) ([]Job, error) {
 					}
 					seen[k] = true
 					jobs = append(jobs, Job{Input: spec, Host: ep.Host, Port: p, Proto: pr})
+					if cfg.QUIC && p == 443 && (pr == "" || pr == "auto" || pr == "tls") && !seen[k+"|quic"] {
+						seen[k+"|quic"] = true
+						jobs = append(jobs, Job{Input: spec, Host: ep.Host, Port: p, Proto: "quic"})
+					}
 				}
 			}
 		}
@@ -423,6 +439,8 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 			proto = "snmp"
 		case j.Port == 1194:
 			proto = "openvpn"
+		case j.Port == 51820:
+			proto = "wireguard"
 		case starttls != "":
 			proto = "tls"
 		default:
@@ -477,6 +495,24 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		AssessSNMP(&r)
 		log("done, grade " + r.Grade)
 		return r
+	case "wireguard":
+		r.Protocol, r.Service = "wireguard", "wireguard (UDP)"
+		log("WireGuard handshake probe")
+		res, err := wgscan.Scan(ctx, dialHost, j.Port, wgscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, Config: cfg.WireGuard})
+		if err != nil {
+			r.Error = err.Error()
+			return r
+		}
+		if res.State == "closed" {
+			r.Protocol, r.Error = "closed", "UDP port closed (ICMP port unreachable)"
+			return r
+		}
+		r.WireGuard = res
+		AssessWireGuard(&r)
+		log("done, grade " + r.Grade)
+		return r
+	case "quic":
+		return scanQUIC(ctx, cfg, j, r, dialHost, ip, log)
 	case "openvpn", "openvpn-udp", "openvpn-tcp":
 		return scanOpenVPN(ctx, cfg, j, r, dialHost, ip, proto, log)
 	case "smb":
@@ -707,6 +743,16 @@ func schemeTarget(spec string) (host, realm string, port int, proto string, ok b
 		proto, port, rest = "openvpn-udp", 1194, spec[14:]
 	case strings.HasPrefix(l, "openvpn://"):
 		proto, port, rest = "openvpn", 1194, spec[10:]
+	case strings.HasPrefix(l, "wireguard://"):
+		proto, port, rest = "wireguard", 51820, spec[12:]
+	case strings.HasPrefix(l, "wg://"):
+		proto, port, rest = "wireguard", 51820, spec[5:]
+	case strings.HasPrefix(l, "quic://"):
+		proto, port, rest = "quic", 443, spec[7:]
+	case strings.HasPrefix(l, "h3://"):
+		proto, port, rest = "quic", 443, spec[5:]
+	case strings.HasPrefix(l, "doq://"):
+		proto, port, rest = "quic", 853, spec[6:]
 	default:
 		return "", "", 0, "", false
 	}
@@ -788,6 +834,82 @@ func scanOpenVPN(ctx context.Context, cfg Config, j Job, r model.ServiceResult, 
 	ov.TLSScanned = true
 	tlsscan.SortSuites(res.CipherSuites)
 	r.TLS = res
+	AssessTLS(&r)
+	log("done, grade " + r.Grade)
+	return r
+}
+
+// scanQUIC lists the server's QUIC versions, completes QUIC v1 handshakes
+// (default groups, then one per key-exchange group) and analyses the
+// certificate chain like a TLS chain.
+func scanQUIC(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dialHost, ip string, log func(string)) model.ServiceResult {
+	r.Protocol, r.Service = "quic", "quic (UDP)"
+	if j.Port == 853 {
+		r.Service = "doq (DNS over QUIC)"
+	}
+	addr := net.JoinHostPort(dialHost, strconv.Itoa(j.Port))
+	sni := cfg.SNI
+	if sni == "" && net.ParseIP(j.Host) == nil {
+		sni = j.Host
+	}
+	o := quicscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, SNI: sni}
+	qr := &model.QUICResult{}
+	r.QUIC = qr
+	log("QUIC version negotiation")
+	if vs, err := quicscan.VersionNegotiation(ctx, addr, o); err == nil {
+		for _, v := range vs {
+			qr.Versions = append(qr.Versions, quicscan.VersionName(v))
+		}
+	} else if strings.Contains(err.Error(), "refused") {
+		r.Protocol, r.Error = "closed", "UDP port closed (ICMP port unreachable)"
+		return r
+	}
+	tcfg := func(curves ...tls.CurveID) *tls.Config {
+		return &tls.Config{ServerName: sni, InsecureSkipVerify: true, NextProtos: quicscan.DefaultALPN,
+			MinVersion: tls.VersionTLS13, CurvePreferences: curves}
+	}
+	log("QUIC v1 handshake")
+	hs, err := quicscan.Handshake(ctx, addr, o, tcfg())
+	if err != nil {
+		if len(qr.Versions) == 0 {
+			r.Error = "no QUIC response: " + err.Error()
+			return r
+		}
+		qr.Error = err.Error()
+		AssessQUICOnly(&r)
+		return r
+	}
+	qr.Handshake, qr.ALPN, qr.Retry = true, hs.State.NegotiatedProtocol, hs.Retry
+	qr.TransportParams = quicscan.TransportParameters(hs.PeerTransport)
+	if !cfg.enabled("tls") {
+		AssessQUICOnly(&r)
+		return r
+	}
+	t := &model.TLSResult{SNI: sni, ALPN: []string{qr.ALPN}}
+	t.Protocols = []model.ProtocolSupport{{Name: "TLS 1.3", Version: tls.VersionTLS13, Supported: true}}
+	t.CipherSuites = []model.CipherSuite{tlsreg.DescribeSuite(hs.State.CipherSuite, "TLS 1.3")}
+	for _, g := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521} {
+		if ctx.Err() != nil {
+			break
+		}
+		log("QUIC handshake with group " + tlsreg.GroupName(uint16(g)))
+		if _, err := quicscan.Handshake(ctx, addr, o, tcfg(g)); err == nil {
+			t.Groups = append(t.Groups, tlsreg.DescribeGroup(uint16(g), "TLS 1.3"))
+		}
+	}
+	if len(t.Groups) > 0 {
+		t.NegotiatedPQ = t.Groups[0].Name
+	}
+	ocsp := len(hs.State.OCSPResponse) > 0
+	t.OCSPStapled = ocsp
+	var certs [][]byte
+	for _, c := range hs.State.PeerCertificates {
+		certs = append(certs, c.Raw)
+	}
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: sni, Timeout: cfg.Timeout, ExpiryWarnDays: cfg.ExpiryWarnDays,
+		ExpiryCritDays: cfg.ExpiryCritDays, FetchAIA: !cfg.NoAIA, Now: cfg.Now, Log: log})
+	sc.AnalyzeChain(ctx, t, certs, "QUIC handshake")
+	r.TLS = t
 	AssessTLS(&r)
 	log("done, grade " + r.Grade)
 	return r

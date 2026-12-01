@@ -143,6 +143,18 @@ documents.
 - OpenVPN wire protocol (`ssl_pkt.h`, `reliable.c` in the OpenVPN source; "OpenVPN protocol" draft documentation): opcodes, session IDs, packet IDs and ACKs.
 - OpenVPN reference manual: `--tls-auth`, `--tls-crypt`, `--tls-crypt-v2`, `--data-ciphers` (BF-CBC removed from the defaults in OpenVPN 2.5).
 
+## WireGuard
+
+- J. A. Donenfeld, "WireGuard: Next Generation Kernel Network Tunnel" (NDSS 2017), §5.4 (handshake messages, MAC1/MAC2, cookies).
+- The Noise Protocol Framework (IKpsk2 pattern); RFC 7748 (X25519); RFC 7693 (BLAKE2s); RFC 2104 (HMAC); RFC 8439 (ChaCha20-Poly1305); TAI64N timestamps.
+- Rosenpass: post-quantum key exchange that feeds WireGuard's preshared key.
+
+## QUIC
+
+- RFC 9000 (QUIC transport: packets, frames, transport parameters, version negotiation, Retry, anti-amplification), RFC 9001 (QUIC-TLS: initial secrets, packet and header protection; Appendix A test vectors), RFC 9002 (loss detection and PTO).
+- RFC 9369 (QUIC v2), RFC 8999 (version-independent properties), RFC 9114 (HTTP/3, ALPN h3), RFC 9250 (DNS over QUIC, ALPN doq).
+- Go `crypto/tls` QUICConn API (TLS 1.3 for QUIC).
+
 ## Certificate chains
 
 - RFC 5280 §4.2.1.9 (basicConstraints, pathLen), §4.2.1.3 (keyUsage), §4.2.2.1 (AIA caIssuers), §6 (path validation).

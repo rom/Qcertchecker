@@ -138,6 +138,26 @@ Switch these off with `--disable snmp,openvpn`.
     groups, certificate chain and vulnerabilities. No VPN session is set
     up.
 
+### WireGuard and QUIC
+Switch these off with `--disable wireguard,quic`.
+- **WireGuard** (UDP 51820, or `wireguard://host`):
+  - WireGuard never answers senders that aren't configured peers. Without
+    credentials the scan can only tell a closed port (ICMP unreachable)
+    from an open or filtered one.
+  - With `--wg-config peer.conf` (wg-quick format, ideally a dedicated
+    test peer) the scanner performs a real Noise_IKpsk2 handshake
+    initiation and verifies the response. That proves the server's key
+    and the preshared key.
+  - Flags a missing preshared key: it is WireGuard's only post-quantum
+    protection.
+- **QUIC / HTTP/3** (UDP 443, `quic://host`, `h3://host`; `doq://host` for
+  DNS over QUIC on 853; `--quic` adds UDP 443 to every TLS target on 443):
+  - Version negotiation lists QUIC v1, v2, drafts and legacy Google QUIC.
+  - Real QUIC v1 handshakes (RFC 9000/9001) with TLS 1.3 test each
+    key-exchange group, including X25519MLKEM768.
+  - The certificate chain is analysed like a TLS chain. ALPN, Retry and
+    the server's transport parameters are reported.
+
 ### Intermediate certificates
 Served chains and uploaded bundles are both analysed:
 - **Missing intermediates** are detected and, like browsers do, fetched
@@ -305,6 +325,10 @@ qcertchecker mx:example.com
 # File server and domain controller
 qcertchecker smb://fs.corp.example kerberos://CORP.EXAMPLE@dc1.corp.example
 
+# HTTP/3 next to HTTPS, and a WireGuard server checked with a test peer
+qcertchecker --quic www.example.com:443
+qcertchecker --wg-config test-peer.conf wireguard://vpn.example.com
+
 # Switch (SNMP with extra communities) and an OpenVPN server
 qcertchecker --snmp-communities public,private snmp://sw1.example.com openvpn://vpn.example.com
 
@@ -373,6 +397,9 @@ internal/smbscan      SMB 1/2/3 negotiation, signing/encryption, NTLM challenge 
 internal/krbscan      Kerberos AS-REQ probes: etypes, pre-auth, clock skew
 internal/snmpscan     SNMPv3 engine discovery, SNMPv1/v2c community checks
 internal/ovpnscan     OpenVPN control channel: reset probe, TLS tunnelled over it
+internal/wgscan       WireGuard: Noise_IKpsk2 handshake initiation and response check
+internal/quicscan     QUIC v1 packet protection, version negotiation, handshakes via crypto/tls
+internal/xcrypto      BLAKE2s, HMAC-BLAKE2s, ChaCha20-Poly1305 (not in the Go standard library)
 internal/chaincheck   chain analysis: missing intermediates (AIA), intermediate problems
 internal/i18n         translation catalogs (English, Swedish)
 internal/report       text / JSON / CSV / Markdown / HTML / PDF writers

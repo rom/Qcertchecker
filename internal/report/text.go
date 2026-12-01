@@ -324,7 +324,7 @@ func textSummary(t *tw, r *model.ScanResult) {
 				t.f(t.l("  %s: %d"), t.c(gradeColor(g), g), n)
 			}
 		}
-		t.f(t.l("\n  PQ key exchange: %d/%d   Expired certificates: %d   Expiring (within limits): %d\n"), st.PQKeyExchange, st.ByProtocol["tls"]+st.ByProtocol["ssh"], st.Expired, st.ExpiringSoon)
+		t.f(t.l("\n  PQ key exchange: %d/%d   Expired certificates: %d   Expiring (within limits): %d\n"), st.PQKeyExchange, st.PQApplicable, st.Expired, st.ExpiringSoon)
 		if len(st.Vulnerable) > 0 {
 			var parts []string
 			for name, n := range st.Vulnerable {
@@ -411,6 +411,12 @@ func textService(t *tw, s model.ServiceResult) {
 	}
 	if s.OpenVPN != nil {
 		textOVPN(t, s.OpenVPN)
+	}
+	if s.WireGuard != nil {
+		textWG(t, s.WireGuard)
+	}
+	if s.QUIC != nil {
+		textQUIC(t, s.QUIC)
 	}
 	if len(s.Findings) > 0 {
 		t.f(t.l("  %s\n"), t.c(cBold, t.l("Findings")))
@@ -853,4 +859,36 @@ func dash(s string) string {
 		return "—"
 	}
 	return s
+}
+
+func textWG(t *tw, r *model.WireGuardResult) {
+	t.f(t.l("  %s state %s  authenticated probe: %s  preshared key: %s\n"), t.c(cBold, t.l("WireGuard:")), t.l(r.State), t.on(r.Authenticated), t.on(r.PSK))
+	if r.PeerKey != "" {
+		t.f(t.l("  Server public key %s\n"), r.PeerKey)
+	}
+	if r.Error != "" {
+		t.f("  %s\n", t.c(cDim, r.Error))
+	}
+}
+
+func textQUIC(t *tw, r *model.QUICResult) {
+	t.f(t.l("  %s handshake: %s  ALPN: %s  Retry: %s\n"), t.c(cBold, t.l("QUIC:")), t.on(r.Handshake), dash(r.ALPN), t.on(r.Retry))
+	if len(r.Versions) > 0 {
+		t.f(t.l("  Versions: %s\n"), strings.Join(r.Versions, ", "))
+	}
+	if len(r.TransportParams) > 0 {
+		var keys []string
+		for k := range r.TransportParams {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var parts []string
+		for _, k := range keys {
+			parts = append(parts, k+"="+r.TransportParams[k])
+		}
+		t.f(t.l("  Transport parameters: %s\n"), strings.Join(parts, ", "))
+	}
+	if r.Error != "" {
+		t.f("  %s\n", t.c(cDim, r.Error))
+	}
 }

@@ -230,6 +230,12 @@ func writeMarkdown(w io.Writer, r *model.ScanResult, lang string) error {
 		if o := s.OpenVPN; o != nil {
 			fmt.Fprintf(&b, l("**OpenVPN:** transport %s · answers unauthenticated reset %v · TLS analysed %v\n\n"), strings.ToUpper(o.Transport), o.Responded, o.TLSScanned)
 		}
+		if w := s.WireGuard; w != nil {
+			fmt.Fprintf(&b, l("**WireGuard:** state %s · authenticated probe %v · preshared key %v\n\n"), l(w.State), w.Authenticated, w.PSK)
+		}
+		if q := s.QUIC; q != nil {
+			fmt.Fprintf(&b, l("**QUIC:** handshake %v · ALPN %s · Retry %v · versions %s\n\n"), q.Handshake, q.ALPN, q.Retry, strings.Join(q.Versions, ", "))
+		}
 		if k := s.KRB; k != nil {
 			fmt.Fprintf(&b, l("**Kerberos:** realm %s · principal %s (%s) · clock skew %s\n\n| Etype | Supported | Strength |\n|---|---|---|\n"), k.Realm, k.Principal, k.PrincipalStatus, k.ClockSkew)
 			for _, e := range k.Etypes {

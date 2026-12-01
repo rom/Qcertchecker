@@ -3,6 +3,18 @@
 ## Unreleased
 
 ### Added
+- **WireGuard checks** (UDP 51820, `wireguard://`): closed vs. open/filtered
+  without credentials. With `--wg-config`, an authenticated Noise_IKpsk2
+  handshake check that verifies the server key and the preshared key, and
+  flags a missing PSK (post-quantum).
+- **QUIC checks** (`quic://`, `h3://`, `doq://`, `--quic`): version
+  negotiation, real QUIC v1 handshakes with TLS 1.3, key-exchange groups
+  including X25519MLKEM768, certificate chain, ALPN, Retry and transport
+  parameters.
+- `internal/xcrypto`: BLAKE2s and ChaCha20-Poly1305, tested against
+  reference vectors.
+- `--max-endpoints` sets the web GUI's per-scan endpoint limit (default 1024,
+  `0` = no limit). The error now shows hosts × ports and how to proceed.
 - **SNMP checks** (UDP 161, `snmp://`): SNMPv3 engine discovery (vendor,
   MAC/IP in the engine ID, boots, uptime) and SNMPv1/v2c community probes
   (`--snmp-communities`, default `public`).

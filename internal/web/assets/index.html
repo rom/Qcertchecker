@@ -51,11 +51,13 @@
             <li><code>kerberos://EXAMPLE.COM@kdc.example.com</code> — Kerberos KDC on TCP/UDP 88</li>
             <li><code>snmp://switch.example.com</code> — SNMP on UDP 161</li>
             <li><code>openvpn://vpn.example.com</code> (UDP 1194), <code>openvpn+tcp://vpn.example.com</code> (TCP 1194)</li>
+            <li><code>wireguard://vpn.example.com</code> — WireGuard on UDP 51820</li>
+            <li><code>quic://www.example.com</code> or <code>h3://www.example.com</code> — QUIC / HTTP/3 on UDP 443; <code>doq://dns.example.com</code> — DNS over QUIC on UDP 853</li>
           </ul>
 
           <label for="ports">Ports</label>
           <input id="ports" type="text" placeholder="443,22" title="Ports to probe for targets without an explicit port: a list, 'common' or 'tls'">
-          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports · 'tls' = TLS/STARTTLS/SSH ports (~45) · 'all' = every known port including UDP 500/4500, 53, 88, 161, 445 and 1194</p>
+          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports · 'tls' = TLS/STARTTLS/SSH ports (~45) · 'all' = every known port including UDP 500/4500, 53, 88, 161, 445, 1194 and 51820</p>
 
           <div class="grid2">
             <div>
@@ -139,8 +141,15 @@
               <label class="check" for="check-kerberos"><input id="check-kerberos" type="checkbox" value="kerberos" checked><span>Kerberos</span></label>
               <label class="check" for="check-snmp"><input id="check-snmp" type="checkbox" value="snmp" checked><span>SNMP</span></label>
               <label class="check" for="check-openvpn"><input id="check-openvpn" type="checkbox" value="openvpn" checked><span>OpenVPN</span></label>
+              <label class="check" for="check-wireguard"><input id="check-wireguard" type="checkbox" value="wireguard" checked><span>WireGuard</span></label>
+              <label class="check" for="check-quic"><input id="check-quic" type="checkbox" value="quic" checked><span>QUIC / HTTP/3</span></label>
             </div>
             <p class="hint">Disabled services are skipped (their ports report “disabled”).</p>
+            <label class="check" for="quic-443">
+              <input id="quic-443" type="checkbox" title="Probe UDP 443 next to every TLS target on TCP 443">
+              <span>Also check QUIC / HTTP/3 on UDP 443</span>
+            </label>
+            <p class="hint">Adds a QUIC check on UDP 443 for every host scanned on TCP 443 (like <code>--quic</code>).</p>
           </fieldset>
 
           <label class="check" for="safe">
@@ -175,6 +184,14 @@
             <label for="snmp-communities">SNMP communities to try</label>
             <input id="snmp-communities" type="text" placeholder="public" title="Comma-separated SNMPv1/v2c community strings to try; blank = the scanner's default list">
             <p class="hint">Comma separated, e.g. <code>public, private</code>. Accepted communities are reported as findings.</p>
+          </details>
+
+          <details class="adv">
+            <summary>WireGuard (optional)</summary>
+            <label for="wg-config">WireGuard client configuration</label>
+            <textarea id="wg-config" class="secret" rows="7" autocomplete="off" spellcheck="false" autocapitalize="off" data-i18n-skip-attrs="placeholder" title="wg-quick client configuration used for an authenticated handshake probe" placeholder="[Interface]&#10;PrivateKey = …&#10;&#10;[Peer]&#10;PublicKey = …&#10;PresharedKey = …"></textarea>
+            <p class="hint">Paste a wg-quick client configuration (<code>[Interface]</code> with PrivateKey, <code>[Peer]</code> with PublicKey and optionally PresharedKey) to perform a real handshake. Without it a WireGuard port can only be reported as closed or open|filtered.</p>
+            <p class="hint">It contains the client's private key: it is used for this scan only and never stored. Best use a dedicated test peer.</p>
           </details>
 
           <label class="check" for="no-cache">

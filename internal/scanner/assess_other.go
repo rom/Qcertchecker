@@ -441,3 +441,85 @@ func AssessOpenVPNOnly(s *model.ServiceResult) {
 	s.Quantum = &model.QuantumSummary{Verdict: "OpenVPN negotiates keys with classical TLS (EC)DHE; there is no post-quantum key exchange today (tls-crypt's pre-shared key adds a symmetric layer)."}
 	finishGraded(s, openVPNFindings(s.OpenVPN), nil, nil)
 }
+
+// AssessWireGuard rates a WireGuard endpoint.
+func AssessWireGuard(s *model.ServiceResult) {
+	r := s.WireGuard
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "wireguard", Title: title, Detail: detail})
+	}
+	switch r.State {
+	case "closed":
+		add(model.SevInfo, "WireGuard port closed", "The host answered ICMP port unreachable: nothing listens on this UDP port.")
+	case "open|filtered":
+		add(model.SevInfo, "WireGuard silent to unauthenticated probes (open or filtered)", "WireGuard never answers senders that are not configured peers, so its presence cannot be confirmed without a client configuration (--wg-config). This silence is by design and hides the service from scanners.")
+	case "handshake ok":
+		add(model.SevOK, "WireGuard handshake verified", "The server answered with a handshake response that authenticates against its configured public key"+map[bool]string{true: " and the preshared key.", false: "."}[r.PSK])
+	case "bad response":
+		add(model.SevHigh, "WireGuard handshake response does not authenticate", "The server answered, but not with the expected static key or preshared key: check the configuration, or the endpoint is not the server you expect. "+r.Error)
+	case "no response":
+		add(model.SevMedium, "No WireGuard handshake response", "The server ignored the handshake from the configured peer: the client key is not an allowed peer, the server public key is wrong, or the port is filtered.")
+	}
+	if r.CookieReply {
+		add(model.SevInfo, "WireGuard cookie reply (server under load)", "The server asked for a cookie round trip, its DoS mitigation.")
+	}
+	q := &model.QuantumSummary{KeyExchange: model.QuantumVulnerable, Authentication: model.QuantumVulnerable}
+	switch {
+	case r.Authenticated && r.PSK:
+		q.KeyExchange = model.QuantumHybrid
+		q.Verdict = "The Noise IK handshake uses X25519, which Shor's algorithm breaks, but this peer mixes in a 256-bit preshared key: recorded traffic stays confidential as long as the PSK is secret. Rotate it (e.g. with Rosenpass, which derives post-quantum PSKs)."
+		add(model.SevOK, "WireGuard preshared key in use (post-quantum mitigation)", "The PSK adds a symmetric secret to the handshake, protecting recorded traffic from a future quantum computer.")
+	case r.Authenticated:
+		q.Verdict = "The Noise IK handshake uses X25519 only; recorded traffic could be decrypted by a future quantum computer (harvest-now-decrypt-later)."
+		add(model.SevLow, "WireGuard without a preshared key", "WireGuard's only post-quantum protection is the optional PresharedKey. Set one per peer, ideally rotated by Rosenpass.")
+	default:
+		q.Verdict = "WireGuard's handshake is X25519 (quantum-vulnerable) unless each peer uses a preshared key; this cannot be seen from outside."
+	}
+	s.Quantum = q
+	finishGraded(s, f, nil, nil)
+	if r.State == "open|filtered" {
+		s.Grade, s.GradeIfTrusted, s.GradeCaps = "", "", nil // nothing could be observed
+	}
+}
+
+func quicFindings(r *model.QUICResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "quic", Title: title, Detail: detail})
+	}
+	var drafts, gquic []string
+	v2 := false
+	for _, v := range r.Versions {
+		switch {
+		case strings.HasPrefix(v, "draft-"):
+			drafts = append(drafts, v)
+		case strings.HasPrefix(v, "Google QUIC"):
+			gquic = append(gquic, v)
+		case strings.HasPrefix(v, "QUIC v2"):
+			v2 = true
+		}
+	}
+	if len(gquic) > 0 {
+		add(model.SevMedium, "Legacy Google QUIC versions offered", strings.Join(gquic, ", ")+": pre-standard gQUIC with its own, unmaintained crypto handshake (QUIC crypto). Disable it.")
+	}
+	if len(drafts) > 0 {
+		add(model.SevLow, "QUIC draft versions offered", strings.Join(drafts, ", ")+": pre-RFC versions, no longer needed by any current client.")
+	}
+	if v2 {
+		add(model.SevInfo, "QUIC v2 supported", "RFC 9369.")
+	}
+	if r.Retry {
+		add(model.SevInfo, "Address validation with Retry", "The server sends a Retry before the handshake, which limits reflection and amplification attacks at the cost of one round trip.")
+	}
+	if r.Error != "" {
+		add(model.SevMedium, "QUIC handshake failed", r.Error)
+	}
+	return f
+}
+
+// AssessQUICOnly grades a QUIC endpoint whose TLS could not be analysed.
+func AssessQUICOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "QUIC uses TLS 1.3; post-quantum readiness depends on the key-exchange groups, which could not be determined."}
+	finishGraded(s, quicFindings(s.QUIC), nil, nil)
+}
