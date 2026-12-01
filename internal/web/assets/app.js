@@ -907,10 +907,6 @@
     if (d.signed) return { cls: "vs-bad", text: "signed, not secure", tip: "The zone is signed but the chain of trust does not validate" };
     return { cls: "vs-na", text: "unsigned", tip: "No DNSSEC" };
   }
-  function expiryLimits() {
-    const w = parseInt(($("expiry-warn") || {}).value, 10), c = parseInt(($("expiry-crit") || {}).value, 10);
-    return { warn: isNaN(w) ? 30 : w, crit: isNaN(c) ? 7 : c };
-  }
   function dnssecBox(d, key) {
     const st = dnssecState(d);
     const out = [];
@@ -971,7 +967,9 @@
       })));
     }
     if (isArr(d.signatures)) {
-      const lim = expiryLimits();
+      // DNSSEC signatures have their own (much shorter) limits:
+      // --sig-expiry-warn / --sig-expiry-crit, default 3 and 1 days.
+      const lim = { warn: 3, crit: 1 };
       const nBad = d.signatures.filter((x) => x.valid === false).length;
       out.push(subCollapsible("Signatures (RRSIG)", d.signatures.length + (nBad ? ", " + nBad + " invalid" : ""), true, dataTable({
         key: key + ":rrsig", rows: d.signatures,
