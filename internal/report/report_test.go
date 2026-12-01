@@ -19,6 +19,8 @@ func sample() *model.ScanResult {
 	return &model.ScanResult{Tool: "qcertchecker", Version: "test", Started: time.Unix(0, 0).UTC(), Targets: []string{"example.com"},
 		Services: []model.ServiceResult{
 			{Host: "example.com", Port: 443, Protocol: "tls", Grade: "B", Duration: "1s",
+				CAA:      &model.CAAResult{Name: "example.com", Found: true, FoundAt: "example.com", Records: []model.CAARecord{{Tag: "issue", Value: "letsencrypt.org"}}},
+				DANE:     &model.DANEResult{Name: "_443._tcp.example.com", Records: []model.TLSARecord{{Usage: 3, Selector: 1, MatchingType: 1, Data: "abcdef", Matches: true}}},
 				Quantum:  &model.QuantumSummary{KeyExchange: model.QuantumHybrid, Authentication: model.QuantumVulnerable, Verdict: "ok"},
 				Findings: []model.Finding{{Severity: model.SevMedium, Category: "protocol", Title: "TLS 1.0 supported"}},
 				TLS: &model.TLSResult{Protocols: []model.ProtocolSupport{{Name: "TLS 1.0", Version: 0x0301, Supported: true}, {Name: "TLS 1.3", Version: 0x0304, Supported: true}},
@@ -80,7 +82,8 @@ func TestAllFormats(t *testing.T) {
 				!strings.Contains(out, "<h3>NTS-KE</h3>") || !strings.Contains(out, "Supermicro") ||
 				!strings.Contains(out, "<h3>VNC</h3>") || !strings.Contains(out, "Microsoft Active Directory") ||
 				!strings.Contains(out, "SQL Server 2022") || !strings.Contains(out, "CN=RADIUS CA") ||
-				!strings.Contains(out, "<h3>MongoDB</h3>") || !strings.Contains(out, "<h3>Valkey</h3>") {
+				!strings.Contains(out, "<h3>MongoDB</h3>") || !strings.Contains(out, "<h3>Valkey</h3>") ||
+				!strings.Contains(out, "<h3>CAA</h3>") || !strings.Contains(out, "_443._tcp.example.com") {
 				t.Fatal("html missing content")
 			}
 		case "pdf":

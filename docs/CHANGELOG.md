@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **CAA checks** for host-name targets: relevant CAA set (tree climbing),
+  whether it authorizes the CA that issued the served certificate
+  (`issue`/`issuewild`), unknown critical tags, `iodef`, DNSSEC status.
+- **DANE/TLSA checks**: `_port._tcp.host` TLSA records matched against
+  the served chain (all usages, selectors and matching types), DNSSEC
+  status, SMTP rules (RFC 7672), missing DANE on mail ports.
 - **MongoDB checks** (TCP 27017, `mongodb://`): required/optional TLS,
   client-certificate request, release from the wire version, anonymous
   listDatabases (count only); full TLS analysis when TLS is offered.

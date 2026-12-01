@@ -610,6 +610,8 @@ type ServiceResult struct {
 	RadSec    *RadSecResult    `json:"radsec,omitempty"`
 	MongoDB   *MongoDBResult   `json:"mongodb,omitempty"`
 	Redis     *RedisResult     `json:"redis,omitempty"`
+	CAA       *CAAResult       `json:"caa,omitempty"`
+	DANE      *DANEResult      `json:"dane,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`
@@ -972,4 +974,43 @@ type RedisResult struct {
 	Mode                string `json:"mode,omitempty"` // standalone, cluster, sentinel
 	Reply               string `json:"reply,omitempty"`
 	Error               string `json:"error,omitempty"`
+}
+
+// CAAResult is the relevant CAA record set (RFC 8659) of a host name.
+type CAAResult struct {
+	Name    string      `json:"name"`
+	Found   bool        `json:"found"`
+	FoundAt string      `json:"foundAt,omitempty"` // the name that holds the set (tree climbing)
+	DNSSEC  bool        `json:"dnssec,omitempty"`  // resolver set AD
+	Records []CAARecord `json:"records,omitempty"`
+	// IssuerDomains are the CAA identifiers of the CA that issued the
+	// served certificate; Authorized says whether the set allows it.
+	IssuerDomains []string `json:"issuerDomains,omitempty"`
+	Authorized    *bool    `json:"authorized,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
+// CAARecord is one CAA property.
+type CAARecord struct {
+	Critical bool   `json:"critical,omitempty"`
+	Tag      string `json:"tag"`
+	Value    string `json:"value"`
+}
+
+// DANEResult is the TLSA record set (RFC 6698) of a TLS endpoint.
+type DANEResult struct {
+	Name    string       `json:"name"`
+	DNSSEC  bool         `json:"dnssec,omitempty"`
+	Records []TLSARecord `json:"records,omitempty"`
+	Matched bool         `json:"matched,omitempty"` // at least one record matches the served chain
+	Error   string       `json:"error,omitempty"`
+}
+
+// TLSARecord is one TLSA record and whether it matches.
+type TLSARecord struct {
+	Usage        int    `json:"usage"`
+	Selector     int    `json:"selector"`
+	MatchingType int    `json:"matchingType"`
+	Data         string `json:"data"`
+	Matches      bool   `json:"matches"`
 }

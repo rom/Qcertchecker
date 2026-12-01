@@ -442,6 +442,12 @@ func textService(t *tw, s model.ServiceResult) {
 	if s.Redis != nil {
 		textRedis(t, s.Redis)
 	}
+	if s.CAA != nil {
+		textCAA(t, s.CAA)
+	}
+	if s.DANE != nil && len(s.DANE.Records) > 0 {
+		textDANE(t, s.DANE)
+	}
 	if len(s.Findings) > 0 {
 		t.f(t.l("  %s\n"), t.c(cBold, t.l("Findings")))
 		for _, f := range s.Findings {
@@ -1010,5 +1016,43 @@ func textRedis(t *tw, r *model.RedisResult) {
 		r.Version, r.Mode, t.on(r.TLS), t.on(r.Plaintext), t.on(r.ClientCertRequested), t.l(boolp(r.AuthRequired)), dash(r.Reply))
 	if r.Error != "" {
 		t.f("  %s\n", t.c(cDim, r.Error))
+	}
+}
+
+func textCAA(t *tw, c *model.CAAResult) {
+	if c.Error != "" {
+		t.f("  %s %s\n", t.c(cBold, "CAA:"), t.c(cDim, c.Error))
+		return
+	}
+	if !c.Found {
+		t.f(t.l("  %s none for %s\n"), t.c(cBold, "CAA:"), c.Name)
+		return
+	}
+	auth := "—"
+	if c.Authorized != nil {
+		auth = t.on(*c.Authorized)
+	}
+	t.f(t.l("  %s at %s  DNSSEC: %s  issuing CA authorized: %s\n"), t.c(cBold, "CAA:"), c.FoundAt, t.on(c.DNSSEC), auth)
+	for _, r := range c.Records {
+		crit := ""
+		if r.Critical {
+			crit = " (critical)"
+		}
+		t.f("      %-10s %s%s\n", r.Tag, r.Value, crit)
+	}
+}
+
+func textDANE(t *tw, d *model.DANEResult) {
+	t.f(t.l("  %s %s  DNSSEC: %s  matches: %s\n"), t.c(cBold, "TLSA:"), d.Name, t.on(d.DNSSEC), t.on(d.Matched))
+	for _, r := range d.Records {
+		data := r.Data
+		if len(data) > 24 {
+			data = data[:24] + "…"
+		}
+		col := cRed
+		if r.Matches {
+			col = cGreen
+		}
+		t.f("      %d %d %d %-48s %s\n", r.Usage, r.Selector, r.MatchingType, data, t.c(col, t.on(r.Matches)))
 	}
 }

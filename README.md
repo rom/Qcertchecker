@@ -209,7 +209,10 @@ Switch these off with `--disable mssql,radsec`.
   - Checks that a client certificate is required (and lists the accepted
     CAs) and whether RADIUS/1.1 (RFC 9765) is supported.
 
-### MongoDB and Redis
+### Mail server with DANE and CAA (via a validating resolver)
+qcertchecker --resolver 9.9.9.9 mx:example.com
+
+# MongoDB and Redis
 Switch these off with `--disable mongodb,redis`.
 - **MongoDB** (TCP 27017, or `mongodb://host`):
   - Checks whether the port requires TLS, offers it optionally, or only
@@ -223,6 +226,20 @@ Switch these off with `--disable mongodb,redis`.
   - `PING` shows whether a password is required, or whether the server is
     in protected mode. Without auth, `INFO server` gives the version. No
     keys are read.
+
+### CAA and DANE
+For host-name targets, every certificate-bearing service is also checked
+against DNS. Switch these checks off with `--disable caa,dane`.
+- **CAA:** finds the relevant CAA set (RFC 8659 tree climbing) and checks
+  that it authorizes the CA that issued the served certificate (`issue`,
+  or `issuewild` for wildcards). Also flags a missing CAA, unknown critical
+  tags, no `iodef`, and answers that aren't DNSSEC-validated.
+- **DANE/TLSA:** looks up `_port._tcp.host` and matches every record
+  against the served chain. Flags TLSA that doesn't match (DANE clients
+  refuse to connect), TLSA without DNSSEC, PKIX usages on SMTP, and
+  missing DANE on mail ports.
+- Use `--resolver` with a validating resolver so the DNSSEC status is
+  meaningful.
 
 ### Intermediate certificates
 Served chains and uploaded bundles are both analysed:
@@ -398,6 +415,9 @@ qcertchecker --wg-config test-peer.conf wireguard://vpn.example.com
 # VNC desktop and a domain controller (STARTTLS, LDAPS and global catalog)
 qcertchecker vnc://desk01.example
 qcertchecker -p 389,636,3268 dc1.corp.example
+
+# Mail server with DANE and CAA (via a validating resolver)
+qcertchecker --resolver 9.9.9.9 mx:example.com
 
 # MongoDB and Redis
 qcertchecker mongodb://db01.example redis://cache01.example:6380

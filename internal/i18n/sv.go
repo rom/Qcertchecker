@@ -382,6 +382,28 @@ var svCatalog = map[string]string{
 	"MongoDB requests client certificates":         "MongoDB begär klientcertifikat",
 	"Wire compression offered":                     "Komprimering på protokollnivå erbjuds",
 
+	// ---- CAA / DANE --------------------------------------------------------
+	"caa": "caa", "dane": "dane",
+	"  %s none for %s\n": "  %s saknas för %s\n",
+	"  %s at %s  DNSSEC: %s  issuing CA authorized: %s\n": "  %s vid %s  DNSSEC: %s  utfärdande CA tillåten: %s\n",
+	"  %s %s  DNSSEC: %s  matches: %s\n":                  "  %s %s  DNSSEC: %s  matchar: %s\n",
+	"**CAA** (at %s, DNSSEC %v): %s\n\n":                  "**CAA** (vid %s, DNSSEC %v): %s\n\n",
+	"**TLSA** %s (DNSSEC %v, matches %v)\n\n":             "**TLSA** %s (DNSSEC %v, matchar %v)\n\n",
+	"at": "vid", "issuing CA authorized": "utfärdande CA tillåten", "Tag": "Tagg", "Value": "Värde",
+	"Usage": "Användning", "Selector": "Väljare", "Matching type": "Matchningstyp", "Data": "Data", "Matches": "Matchar",
+	"No CAA record":                                    "Ingen CAA-post",
+	"CAA present; issuing CA not recognised":           "CAA finns; utfärdande CA känns inte igen",
+	"CAA authorizes the issuing CA":                    "CAA tillåter den utfärdande CA:n",
+	"CAA does not authorize the issuing CA":            "CAA tillåter inte den utfärdande CA:n",
+	"No CAA iodef contact":                             "Ingen iodef-kontakt i CAA",
+	"CAA records not DNSSEC-validated":                 "CAA-posterna är inte DNSSEC-validerade",
+	"No DANE TLSA records":                             "Inga DANE TLSA-poster",
+	"TLSA records do not match the served certificate": "TLSA-posterna matchar inte det levererade certifikatet",
+	"TLSA record matches the served certificate":       "TLSA-post matchar det levererade certifikatet",
+	"TLSA records not DNSSEC-validated":                "TLSA-posterna är inte DNSSEC-validerade",
+	"PKIX-TA/PKIX-EE TLSA usage on SMTP":               "TLSA-användning PKIX-TA/PKIX-EE för SMTP",
+	"TLSA record with full data (matching type 0)":     "TLSA-post med fullständiga data (matchningstyp 0)",
+
 	// ---- finding titles -------------------------------------------------
 	"SSLv2 supported": "SSLv2 stöds", "SSLv3 supported": "SSLv3 stöds", "TLS 1.0 supported": "TLS 1.0 stöds", "TLS 1.1 supported": "TLS 1.1 stöds",
 	"Neither TLS 1.2 nor TLS 1.3 supported": "Varken TLS 1.2 eller TLS 1.3 stöds", "TLS 1.3 not supported": "TLS 1.3 stöds inte",
@@ -590,4 +612,6 @@ var svPatterns = [][2]string{
 	{`(Redis|Valkey) requires TLS`, "$1 kräver TLS"},
 	{`(Redis|Valkey) TLS without client certificates`, "$1-TLS utan klientcertifikat"},
 	{`Redis (\S+) is end of life`, "Redis $1 saknar support"},
+	{`CAA has an unknown critical tag \((.+)\)`, "CAA har en okänd kritisk tagg ($1)"},
+	{`(\d+) TLSA record\(s\) do not match`, "$1 TLSA-post(er) matchar inte"},
 }

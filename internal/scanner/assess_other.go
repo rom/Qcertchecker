@@ -1,6 +1,8 @@
 package scanner
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"slices"
 	"sort"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rom/qcertchecker/internal/certinfo"
+	"github.com/rom/qcertchecker/internal/dnsscan"
 	"github.com/rom/qcertchecker/internal/ldapscan"
 	"github.com/rom/qcertchecker/internal/model"
 	"github.com/rom/qcertchecker/internal/mssqlscan"
@@ -859,4 +862,133 @@ func databaseFindings(s *model.ServiceResult) []model.Finding {
 func AssessDatabaseOnly(s *model.ServiceResult) {
 	s.Quantum = &model.QuantumSummary{Verdict: "Without TLS the connection has no cryptographic protection."}
 	finishGraded(s, databaseFindings(s), nil, nil)
+}
+
+// servedChain parses the first served chain of a TLS result.
+func servedChain(t *model.TLSResult) []*x509.Certificate {
+	if t == nil || len(t.Chains) == 0 {
+		return nil
+	}
+	var out []*x509.Certificate
+	for _, ci := range t.Chains[0] {
+		blk, _ := pem.Decode([]byte(ci.PEM))
+		if blk == nil {
+			return out
+		}
+		c, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			return out
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func isMailPort(p int) bool { return p == 25 || p == 465 || p == 587 }
+
+// caaDANEFindings rates the CAA and TLSA records next to a served chain.
+func caaDANEFindings(s *model.ServiceResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, cat, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
+	}
+	chain := servedChain(s.TLS)
+	if c := s.CAA; c != nil && c.Error == "" && len(chain) > 0 {
+		if !c.Found {
+			add(model.SevLow, "caa", "No CAA record", "Any public CA may issue certificates for "+c.Name+". Publish CAA records (RFC 8659) naming the CAs you use, e.g. 0 issue \"letsencrypt.org\".")
+		} else {
+			leaf := chain[0]
+			wildcard := false
+			for _, n := range leaf.DNSNames {
+				if strings.HasPrefix(n, "*.") {
+					wildcard = true
+				}
+			}
+			c.IssuerDomains = dnsscan.CADomains(chain)
+			var recs []string
+			hasIodef, unknownCrit := false, ""
+			for _, r := range c.Records {
+				recs = append(recs, fmt.Sprintf("%s %q", r.Tag, r.Value))
+				switch r.Tag {
+				case "iodef":
+					hasIodef = true
+				case "issue", "issuewild", "issuemail", "issuevmc", "contactemail", "contactphone":
+				default:
+					if r.Critical {
+						unknownCrit = r.Tag
+					}
+				}
+			}
+			if len(c.IssuerDomains) == 0 {
+				add(model.SevInfo, "caa", "CAA present; issuing CA not recognised", "Could not map the issuer to a CAA identifier. Records at "+c.FoundAt+": "+strings.Join(recs, "; ")+".")
+			} else {
+				ok := dnsscan.CAAAuthorizes(c, c.IssuerDomains, wildcard)
+				c.Authorized = &ok
+				if ok {
+					add(model.SevOK, "caa", "CAA authorizes the issuing CA", c.IssuerDomains[0]+" is allowed at "+c.FoundAt+".")
+				} else {
+					what := "issue"
+					if wildcard {
+						what = "issue/issuewild"
+					}
+					add(model.SevMedium, "caa", "CAA does not authorize the issuing CA", "The certificate comes from "+c.IssuerDomains[0]+", but the "+what+" records at "+c.FoundAt+" ("+strings.Join(recs, "; ")+") do not allow it: renewal at this CA will fail. Add the CA or move to an allowed one.")
+				}
+			}
+			if unknownCrit != "" {
+				add(model.SevMedium, "caa", "CAA has an unknown critical tag ("+unknownCrit+")", "CAs must refuse to issue when they do not understand a critical property.")
+			}
+			if !hasIodef {
+				add(model.SevInfo, "caa", "No CAA iodef contact", "An iodef record tells CAs where to report refused or suspicious requests.")
+			}
+			if !c.DNSSEC {
+				add(model.SevInfo, "caa", "CAA records not DNSSEC-validated", "The resolver did not authenticate the CAA answer (zone unsigned, or resolver not validating); a spoofed answer could hide them.")
+			}
+		}
+	}
+	if d := s.DANE; d != nil && d.Error == "" && len(chain) > 0 {
+		if len(d.Records) == 0 {
+			if isMailPort(s.Port) {
+				add(model.SevLow, "dane", "No DANE TLSA records", "Without DANE (RFC 7672), sending mail servers cannot authenticate this MX and fall back to unauthenticated TLS. Publish "+d.Name+" TLSA 3 1 1 <SPKI SHA-256> in a DNSSEC-signed zone (or use MTA-STS).")
+			}
+		} else {
+			dnsscan.MatchTLSA(d, chain)
+			var desc []string
+			for _, r := range d.Records {
+				desc = append(desc, fmt.Sprintf("%d %d %d (%s)", r.Usage, r.Selector, r.MatchingType, dnsscan.UsageName(r.Usage)))
+			}
+			switch {
+			case !d.Matched:
+				add(model.SevCritical, "dane", "TLSA records do not match the served certificate", "No record at "+d.Name+" ("+strings.Join(desc, ", ")+") matches the chain: DANE-validating clients (e.g. Postfix, Exim) refuse to connect. Update the TLSA records before or together with certificate changes.")
+			default:
+				add(model.SevOK, "dane", "TLSA record matches the served certificate", strings.Join(desc, ", "))
+				stale := 0
+				for _, r := range d.Records {
+					if !r.Matches {
+						stale++
+					}
+				}
+				if stale > 0 {
+					add(model.SevInfo, "dane", fmt.Sprintf("%d TLSA record(s) do not match", stale), "Fine during a key rollover; remove them afterwards.")
+				}
+			}
+			if !d.DNSSEC {
+				add(model.SevHigh, "dane", "TLSA records not DNSSEC-validated", "DANE clients ignore TLSA records that are not DNSSEC-authenticated. Sign the zone (or check that the resolver validates).")
+			}
+			if isMailPort(s.Port) {
+				for _, r := range d.Records {
+					if r.Usage == 0 || r.Usage == 1 {
+						add(model.SevMedium, "dane", "PKIX-TA/PKIX-EE TLSA usage on SMTP", "RFC 7672 §3.1.3: SMTP clients treat usages 0 and 1 as unusable; use DANE-EE (3) or DANE-TA (2).")
+						break
+					}
+				}
+			}
+			for _, r := range d.Records {
+				if r.MatchingType == 0 {
+					add(model.SevInfo, "dane", "TLSA record with full data (matching type 0)", "Prefer SHA-256 (3 1 1): shorter and survives re-issuance with the same key.")
+					break
+				}
+			}
+		}
+	}
+	return f
 }

@@ -102,7 +102,7 @@ type Job struct {
 }
 
 // Checks lists the check families that can be enabled or disabled.
-var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "mail"}
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic", "nts", "ipmi", "vnc", "ldap", "mssql", "radsec", "mongodb", "redis", "caa", "dane", "mail"}
 
 func (c Config) enabled(check string) bool {
 	for _, d := range c.Disable {
@@ -487,6 +487,14 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		r.Protocol, r.Error = family, family+" checks disabled"
 		log(r.Error)
 		return r
+	}
+	if certBearing(proto) {
+		dnsRecordChecks(ctx, cfg, j, &r, log)
+		defer func() {
+			if r.TLS == nil || len(r.TLS.Chains) == 0 {
+				r.CAA, r.DANE = nil, nil // only meaningful next to a certificate
+			}
+		}()
 	}
 	switch proto {
 	case "ike":
@@ -1205,4 +1213,57 @@ func scanDatabase(ctx context.Context, cfg Config, j Job, r model.ServiceResult,
 	AssessTLS(&r)
 	log("done, grade " + r.Grade)
 	return r
+}
+
+// certBearing reports whether a protocol can serve an X.509 certificate.
+func certBearing(proto string) bool {
+	switch proto {
+	case "ssh", "dns", "dnssec", "ike", "smb", "kerberos", "snmp", "wireguard", "ipmi", "vnc":
+		return false
+	}
+	return true
+}
+
+var (
+	caaMu    sync.Mutex
+	caaCache = map[string]*model.CAAResult{}
+)
+
+// dnsRecordChecks looks up the CAA set of the host name and the TLSA
+// records of host:port (skipped for IP-address targets).
+func dnsRecordChecks(ctx context.Context, cfg Config, j Job, r *model.ServiceResult, log func(string)) {
+	if net.ParseIP(j.Host) != nil || !strings.Contains(j.Host, ".") {
+		return
+	}
+	o := dnsscan.Options{Timeout: cfg.Timeout, Resolver: cfg.Resolver, Dial: cfg.Dial}
+	if o.Timeout > 5*time.Second {
+		o.Timeout = 5 * time.Second
+	}
+	if cfg.enabled("caa") {
+		key := cfg.Resolver + "|" + strings.ToLower(j.Host)
+		caaMu.Lock()
+		c, ok := caaCache[key]
+		caaMu.Unlock()
+		if !ok {
+			log("CAA lookup")
+			var err error
+			if c, err = dnsscan.LookupCAA(ctx, j.Host, o); err != nil {
+				c = &model.CAAResult{Name: j.Host, Error: err.Error()}
+			}
+			caaMu.Lock()
+			caaCache[key] = c
+			caaMu.Unlock()
+		}
+		cp := *c
+		cp.Records = append([]model.CAARecord(nil), c.Records...)
+		r.CAA = &cp
+	}
+	if cfg.enabled("dane") {
+		log("TLSA lookup")
+		d, err := dnsscan.LookupTLSA(ctx, j.Host, j.Port, o)
+		if err != nil {
+			d = &model.DANEResult{Error: err.Error()}
+		}
+		r.DANE = d
+	}
 }

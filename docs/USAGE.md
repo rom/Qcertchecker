@@ -49,13 +49,13 @@ stdin; `#` starts a comment).
 | Flag | Default | Description |
 |---|---|---|
 | `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53, Kerberos 88, SNMP UDP 161, SMB 445, IKE UDP 500/4500, IPMI UDP 623, OpenVPN 1194, VNC 5900 and WireGuard UDP 51820) |
-| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `nts`, `ipmi`, `vnc`, `ldap`, `mssql`, `radsec`, `mongodb`, `redis`, `mail`. A skipped endpoint is listed with "… checks disabled" |
+| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `smb`, `kerberos`, `snmp`, `openvpn`, `wireguard`, `quic`, `nts`, `ipmi`, `vnc`, `ldap`, `mssql`, `radsec`, `mongodb`, `redis`, `caa`, `dane`, `mail`. A skipped endpoint is listed with "… checks disabled" |
 | `--krb-realm` / `--krb-user` | derived / `Administrator`, then `krbtgt` | Kerberos realm and principal used for the AS-REQ probes |
 | `--snmp-communities` | `public` | comma-separated SNMPv1/v2c community strings to try (read-only GetRequest for sysDescr) |
 | `--wg-config` | | WireGuard client configuration (wg-quick format) for an authenticated handshake check |
 | `--quic` | | also check QUIC / HTTP/3 on UDP 443 for every TLS target on port 443 |
 | `--no-aia` | | do not download missing intermediates from AIA caIssuers URLs (scans and file bundles) |
-| `--resolver` | system resolver | resolver for `dnssec:` targets (`host` or `host:port`) |
+| `--resolver` | system resolver | resolver for `dnssec:` targets and the CAA / TLSA lookups (`host` or `host:port`). Use a DNSSEC-validating resolver so the DNSSEC status of CAA/TLSA answers (AD bit) is meaningful |
 | `--sig-expiry-warn` / `--sig-expiry-crit` | `3` / `1` | soft and hard limits, in days, for DNSSEC signature (RRSIG) expiry |
 | `--protocol` | `auto` | `auto`, `tls` or `ssh`. `auto` uses SSH on 22/2222, STARTTLS on its known ports, and otherwise reads the server greeting |
 | `--starttls` | `auto` | `auto` picks by port: 21 ftp, 25/587/2525 smtp, 110 pop3, 119 nntp, 143 imap, 389 ldap, 3306 mysql, 3389 rdp, 4190 sieve, 5222 xmpp, 5269 xmpp-server, 5432 postgres. Otherwise `none` or one dialect |
@@ -458,6 +458,46 @@ is `INFO server` read, for the version. No keys are read.
 | Authentication required; TLS required | ok |
 | Protected mode (refuses remote clients: no password set) | info |
 
+## CAA and DANE ratings
+
+These checks run automatically for host-name targets (not IP addresses) on
+every service that serves a certificate: HTTPS, mail, LDAP, QUIC, SQL
+Server and the others. They use the `--resolver` resolver.
+
+**CAA (RFC 8659)**
+
+The scanner climbs from the host name towards the root to find the relevant
+CAA set. It maps the issuer of the served chain to the CA's CAA identifier
+(for example Let's Encrypt to `letsencrypt.org`, DigiCert to `digicert.com`,
+Google Trust Services to `pki.goog`) and checks `issue`, or `issuewild` for
+wildcard certificates.
+
+| Finding | Severity |
+|---|---|
+| CAA does not authorize the CA that issued the served certificate: renewal will fail there | medium |
+| Unknown critical tag (CAs must refuse to issue) | medium |
+| No CAA record: any CA may issue | low |
+| CAA authorizes the issuing CA | ok |
+| Issuer not recognised; no `iodef`; answer not DNSSEC-validated | info |
+
+**DANE / TLSA (RFC 6698, 7671, 7672)**
+
+The scanner queries `_port._tcp.host` and compares each record with the
+served chain:
+- end-entity usages (1, 3) against the leaf;
+- trust-anchor usages (0, 2) against the issuers;
+- selector 0/1 (full certificate / SPKI), matching type 0/1/2 (full /
+  SHA-256 / SHA-512).
+
+| Finding | Severity |
+|---|---|
+| No TLSA record matches the served chain: DANE clients refuse to connect | critical |
+| TLSA answer not DNSSEC-validated: DANE clients ignore it | high |
+| PKIX-TA/PKIX-EE usages on SMTP (unusable per RFC 7672) | medium |
+| No TLSA records on a mail port (25/465/587) | low |
+| A record matches | ok |
+| Stale non-matching records (normal during a rollover); full-data records | info |
+
 **Certificate chain**
 
 | Finding | Severity |
@@ -551,9 +591,6 @@ anyone who can reach it can make the host scan arbitrary targets.
 Not implemented yet. These are the crypto-bearing services where scanning
 pays off most:
 
-- **DNS records that protect TLS**: CAA (restricts which CAs may issue),
-  DANE/TLSA for SMTP and HTTPS. The DNS client in `internal/dnsscan` makes
-  these straightforward next steps.
 - **PKI endpoints**: OCSP responder health, CRL freshness and expiry,
   Certificate Transparency monitoring for unexpected issuance (crt.sh).
 

@@ -29,12 +29,15 @@ const (
 	TypeDNSKEY     = 48
 	TypeNSEC3      = 50
 	TypeNSEC3PARAM = 51
+	TypeTLSA       = 52
+	TypeCNAME      = 5
+	TypeCAA        = 257
 	ClassIN        = 1
 	ClassCH        = 3
 )
 
 var typeNames = map[uint16]string{TypeA: "A", TypeNS: "NS", TypeSOA: "SOA", TypeTXT: "TXT", TypeAAAA: "AAAA",
-	TypeDS: "DS", TypeRRSIG: "RRSIG", TypeNSEC: "NSEC", TypeDNSKEY: "DNSKEY", TypeNSEC3: "NSEC3", TypeNSEC3PARAM: "NSEC3PARAM"}
+	TypeDS: "DS", TypeRRSIG: "RRSIG", TypeNSEC: "NSEC", TypeDNSKEY: "DNSKEY", TypeNSEC3: "NSEC3", TypeNSEC3PARAM: "NSEC3PARAM", TypeTLSA: "TLSA", TypeCNAME: "CNAME", TypeCAA: "CAA"}
 
 // TypeName returns the mnemonic of an RR type.
 func TypeName(t uint16) string {

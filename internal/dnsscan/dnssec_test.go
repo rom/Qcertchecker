@@ -63,6 +63,9 @@ func encodeRR(b *bytes.Buffer, rr RR) {
 	b.Write(rr.Data)
 }
 
+// fakeAD makes fakeDNS set the AD (authenticated data) flag.
+var fakeAD bool
+
 type answerFunc func(name string, qtype, qclass uint16, rd bool) (rcode int, ra bool, answer, ns []RR)
 
 // fakeDNS serves UDP and TCP on the same port using answer.
@@ -96,6 +99,9 @@ func fakeDNS(t *testing.T, answer answerFunc) string {
 		}
 		if ra {
 			f |= 0x0080
+		}
+		if fakeAD {
+			f |= 0x0020
 		}
 		binary.Write(&b, binary.BigEndian, f)
 		binary.Write(&b, binary.BigEndian, []uint16{1, uint16(len(an)), uint16(len(ns)), 1})

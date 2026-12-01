@@ -2,6 +2,15 @@ package scanner
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -355,5 +364,62 @@ func TestMongoRedisAssess(t *testing.T) {
 		if !strings.Contains(titles, w) {
 			t.Errorf("missing %q in %s", w, titles)
 		}
+	}
+}
+
+func pemChain(t *testing.T, caOrg string, wildcard bool) ([]model.CertInfo, *x509.Certificate) {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caTpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{Organization: []string{caOrg}, CommonName: caOrg + " R1"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	caDER, _ := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &k.PublicKey, k)
+	ca, _ := x509.ParseCertificate(caDER)
+	name := "mail.example.com"
+	if wildcard {
+		name = "*.example.com"
+	}
+	lk, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafDER, _ := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}, ca, &lk.PublicKey, k)
+	leaf, _ := x509.ParseCertificate(leafDER)
+	p := func(der []byte) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	}
+	return []model.CertInfo{{PEM: p(leafDER)}, {PEM: p(caDER), ChainIndex: 1}}, leaf
+}
+
+func TestCAADANEFindings(t *testing.T) {
+	chain, leaf := pemChain(t, "Let's Encrypt", false)
+	s := model.ServiceResult{Port: 25, TLS: &model.TLSResult{Chains: [][]model.CertInfo{chain}},
+		CAA:  &model.CAAResult{Name: "mail.example.com", Found: true, FoundAt: "example.com", Records: []model.CAARecord{{Tag: "issue", Value: "digicert.com"}}},
+		DANE: &model.DANEResult{Name: "_25._tcp.mail.example.com", Records: []model.TLSARecord{{Usage: 3, Selector: 1, MatchingType: 1, Data: strings.Repeat("00", 32)}, {Usage: 1, Selector: 1, MatchingType: 1, Data: "ab"}}}}
+	titles := findingTitles(caaDANEFindings(&s))
+	for _, w := range []string{"CAA does not authorize the issuing CA", "No CAA iodef", "not DNSSEC-validated", "TLSA records do not match", "PKIX-TA/PKIX-EE TLSA usage on SMTP"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	if s.CAA.Authorized == nil || *s.CAA.Authorized || s.CAA.IssuerDomains[0] != "letsencrypt.org" {
+		t.Errorf("caa %+v", s.CAA)
+	}
+
+	spki := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+	ok := model.ServiceResult{Port: 443, TLS: &model.TLSResult{Chains: [][]model.CertInfo{chain}},
+		CAA:  &model.CAAResult{Name: "mail.example.com", Found: true, FoundAt: "example.com", DNSSEC: true, Records: []model.CAARecord{{Tag: "issue", Value: "letsencrypt.org"}, {Tag: "iodef", Value: "mailto:x@example.com"}}},
+		DANE: &model.DANEResult{DNSSEC: true, Records: []model.TLSARecord{{Usage: 3, Selector: 1, MatchingType: 1, Data: hex.EncodeToString(spki[:])}}}}
+	titles = findingTitles(caaDANEFindings(&ok))
+	if !strings.Contains(titles, "CAA authorizes the issuing CA") || !strings.Contains(titles, "TLSA record matches") || strings.Contains(titles, "not DNSSEC") {
+		t.Error(titles)
+	}
+	none := model.ServiceResult{Port: 25, TLS: &model.TLSResult{Chains: [][]model.CertInfo{chain}}, CAA: &model.CAAResult{Name: "x.example"}, DANE: &model.DANEResult{}}
+	titles = findingTitles(caaDANEFindings(&none))
+	if !strings.Contains(titles, "No CAA record") || !strings.Contains(titles, "No DANE TLSA records") {
+		t.Error(titles)
+	}
+	wc, _ := pemChain(t, "Let's Encrypt", true)
+	w := model.ServiceResult{Port: 443, TLS: &model.TLSResult{Chains: [][]model.CertInfo{wc}},
+		CAA: &model.CAAResult{Name: "example.com", Found: true, FoundAt: "example.com", Records: []model.CAARecord{{Tag: "issue", Value: "letsencrypt.org"}, {Tag: "issuewild", Value: ";"}}}}
+	if !strings.Contains(findingTitles(caaDANEFindings(&w)), "does not authorize") {
+		t.Error("issuewild ; not applied to a wildcard certificate")
 	}
 }

@@ -197,6 +197,11 @@ documents.
 - RESP protocol specification; Redis Security (protected mode, `requirepass`, ACLs since 6.0) and TLS (`tls-port`, `tls-auth-clients`, `port 0`).
 - Valkey documentation (fork of Redis 7.2.4, `valkey_version` in INFO).
 
+## CAA and DANE
+
+- RFC 8659 (DNS Certification Authority Authorization, CAA), RFC 8657 (CAA `accounturi` and `validationmethods`), CA/Browser Forum Baseline Requirements §3.2.2.8 (CAA checking), the CCADB list of CAA identifiers.
+- RFC 6698 (DANE TLSA), RFC 7671 (DANE operational guidance), RFC 7672 (SMTP security via opportunistic DANE TLS), RFC 7218 (TLSA acronyms: PKIX-TA, PKIX-EE, DANE-TA, DANE-EE).
+
 ## Certificate chains
 
 - RFC 5280 §4.2.1.9 (basicConstraints, pathLen), §4.2.1.3 (keyUsage), §4.2.2.1 (AIA caIssuers), §6 (path validation).
