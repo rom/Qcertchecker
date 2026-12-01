@@ -193,18 +193,20 @@ func (s *Server) find(id string) *job {
 }
 
 type scanRequest struct {
-	Targets        string `json:"targets"`
-	Ports          string `json:"ports"`
-	Protocol       string `json:"protocol"`
-	StartTLS       string `json:"starttls"`
-	SNI            string `json:"sni"`
-	Mode           string `json:"mode"`
-	TimeoutSec     int    `json:"timeoutSec"`
-	Concurrency    int    `json:"concurrency"`
-	ExpiryWarnDays int    `json:"expiryWarnDays"`
-	ExpiryCritDays int    `json:"expiryCritDays"`
-	Safe           bool   `json:"safe"`
-	NoCache        bool   `json:"noCache"`
+	Targets        string   `json:"targets"`
+	Ports          string   `json:"ports"`
+	Protocol       string   `json:"protocol"`
+	StartTLS       string   `json:"starttls"`
+	SNI            string   `json:"sni"`
+	Mode           string   `json:"mode"`
+	TimeoutSec     int      `json:"timeoutSec"`
+	Concurrency    int      `json:"concurrency"`
+	ExpiryWarnDays int      `json:"expiryWarnDays"`
+	ExpiryCritDays int      `json:"expiryCritDays"`
+	Safe           bool     `json:"safe"`
+	NoCache        bool     `json:"noCache"`
+	Disable        []string `json:"disable"`
+	Resolver       string   `json:"resolver"`
 }
 
 // MaxConcurrency caps the parallel workers a GUI user may request.
@@ -237,6 +239,22 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		cfg.Timeout = time.Duration(req.TimeoutSec) * time.Second
 	}
 	cfg.Safe = req.Safe
+	for _, d := range req.Disable {
+		ok := false
+		for _, c := range scanner.Checks {
+			if c == d {
+				ok = true
+			}
+		}
+		if !ok {
+			errJSON(w, http.StatusBadRequest, "unknown check %q", d)
+			return
+		}
+	}
+	cfg.Disable = append(append([]string(nil), s.ScanConfig.Disable...), req.Disable...)
+	if req.Resolver != "" {
+		cfg.Resolver = strings.TrimSpace(req.Resolver)
+	}
 	if req.Concurrency != 0 {
 		if req.Concurrency < 1 || req.Concurrency > MaxConcurrency {
 			errJSON(w, http.StatusBadRequest, "concurrency must be between 1 and %d", MaxConcurrency)

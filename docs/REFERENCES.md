@@ -87,6 +87,37 @@ documents.
 - RFC 7672 / RFC 6698 (DANE for SMTP / TLSA): not checked.
 - RFC 3207 (SMTP STARTTLS), RFC 2595 (IMAP/POP3), RFC 4217 (FTP), RFC 4642 (NNTP), RFC 5804 (ManageSieve), RFC 6120 (XMPP), RFC 4513 (LDAP), [MS-RDPBCGR] (RDP security negotiation), MySQL and PostgreSQL protocol documentation.
 
+## RDP
+
+- [MS-RDPBCGR] Remote Desktop Protocol: Basic Connectivity and Graphics
+  Remoting, §2.2.1.1–2.2.1.2: negotiation request and response, protocol
+  flags, failure codes.
+- CVE-2019-0708 (BlueKeep). CVE-2005-1794 (standard RDP security
+  man-in-the-middle).
+
+## IKE / IPsec
+
+- RFC 7296 (IKEv2), RFC 2409 (IKEv1), RFC 9395 (deprecation of IKEv1 and
+  obsolete algorithms).
+- RFC 8247 (algorithm implementation requirements for IKEv2).
+- RFC 3948 (UDP encapsulation, NAT-T), RFC 7383 (fragmentation),
+  RFC 9242 (IKE_INTERMEDIATE), RFC 9370 (multiple key exchanges).
+- draft-ietf-ipsecme-ikev2-mlkem (ML-KEM in IKEv2; transform IDs 35–37).
+- IANA "Internet Key Exchange Version 2 (IKEv2) Parameters" registry
+  (transform IDs).
+- ike-scan / psk-crack (NTA Monitor): IKEv1 aggressive-mode PSK cracking.
+
+## DNS and DNSSEC
+
+- RFC 1035, RFC 6891 (EDNS0), RFC 7766 (DNS over TCP).
+- RFC 4033–4035 (DNSSEC), RFC 4034 Appendix B (key tag), RFC 5155 (NSEC3).
+- RFC 8624 (algorithm implementation requirements and usage guidance).
+- RFC 9276 (NSEC3 parameter guidance: zero iterations, empty salt).
+- RFC 2182 (secondary servers).
+- RFC 5358 (preventing open-resolver amplification).
+- dnssec-failed.org (Comcast): a deliberately broken zone used to test
+  resolver validation.
+
 ## SSH
 
 - RFC 4251–4253 (SSH architecture, transport), RFC 8308 (extension negotiation), RFC 8332 (rsa-sha2), RFC 8709 (Ed25519/Ed448), RFC 9142 (key-exchange method recommendations), OpenSSH `PROTOCOL.certkeys` (certificate format) and `PROTOCOL` (strict KEX).

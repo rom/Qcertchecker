@@ -14,8 +14,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rom/qcertchecker/internal/dnsscan"
+	"github.com/rom/qcertchecker/internal/ikescan"
 	"github.com/rom/qcertchecker/internal/model"
 	"github.com/rom/qcertchecker/internal/portspec"
+	"github.com/rom/qcertchecker/internal/rdpscan"
 	"github.com/rom/qcertchecker/internal/sshscan"
 	"github.com/rom/qcertchecker/internal/target"
 	"github.com/rom/qcertchecker/internal/tlsscan"
@@ -39,9 +42,18 @@ type Config struct {
 	// ExpiryWarnDays / ExpiryCritDays are the soft and hard certificate
 	// expiry limits (defaults 30 and 7 days).
 	ExpiryWarnDays, ExpiryCritDays int
-	Timeout                        time.Duration
-	Concurrency                    int
-	MaxHosts                       int
+	// SigExpiryWarnDays / SigExpiryCritDays are the limits for DNSSEC
+	// signatures (RRSIG), which are re-signed far more often (defaults 3
+	// and 1 days).
+	SigExpiryWarnDays, SigExpiryCritDays int
+	// Disable lists check families to skip: tls, ssh, rdp, ike, dns, mail.
+	Disable []string
+	// Resolver (host[:port]) is used for DNSSEC zone checks; default is
+	// the system resolver.
+	Resolver    string
+	Timeout     time.Duration
+	Concurrency int
+	MaxHosts    int
 	// Now overrides the clock for certificate checks (tests).
 	Now time.Time
 	// Dial overrides the network dialer (tests).
@@ -55,6 +67,20 @@ type Job struct {
 	Port  int
 	// Proto/StartTLS hints derived from the target spec.
 	Proto string
+	// Resolver for dnssec: targets ("dnssec:zone@resolver").
+	Resolver string
+}
+
+// Checks lists the check families that can be enabled or disabled.
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "mail"}
+
+func (c Config) enabled(check string) bool {
+	for _, d := range c.Disable {
+		if strings.EqualFold(strings.TrimSpace(d), check) {
+			return false
+		}
+	}
+	return true
 }
 
 // Progress receives events while scanning.
@@ -72,8 +98,10 @@ func Plan(cfg Config) ([]Job, error) {
 		defPorts = portspec.DefaultPorts
 	case "common":
 		defPorts = portspec.CommonPorts
-	case "tls", "all":
+	case "tls":
 		defPorts = portspec.TLSPorts()
+	case "all":
+		defPorts = portspec.AllPorts()
 	default:
 		p, err := portspec.Parse(cfg.Ports)
 		if err != nil {
@@ -85,6 +113,24 @@ func Plan(cfg Config) ([]Job, error) {
 	seen := map[string]bool{}
 	for _, raw := range cfg.Targets {
 		for _, spec := range splitTargets(raw) {
+			if zone, resolver, ok := dnssecZone(spec); ok {
+				k := "dnssec|" + zone
+				if !seen[k] {
+					seen[k] = true
+					jobs = append(jobs, Job{Input: spec, Host: zone, Port: 53, Proto: "dnssec", Resolver: resolver})
+				}
+				continue
+			}
+			if host, ok := ikeHost(spec); ok {
+				for _, p := range []int{500, 4500} {
+					k := host + "|" + strconv.Itoa(p)
+					if !seen[k] {
+						seen[k] = true
+						jobs = append(jobs, Job{Input: spec, Host: host, Port: p, Proto: "ike"})
+					}
+				}
+				continue
+			}
 			if dom, ok := mxDomain(spec); ok {
 				mxs, err := lookupMX(dom)
 				if err != nil {
@@ -231,7 +277,7 @@ func Run(ctx context.Context, cfg Config, prog Progress) (*model.ScanResult, err
 	var mailWG sync.WaitGroup
 	for _, raw := range cfg.Targets {
 		for _, spec := range splitTargets(raw) {
-			if dom, ok := mxDomain(spec); ok {
+			if dom, ok := mxDomain(spec); ok && cfg.enabled("mail") {
 				i := len(res.Mail)
 				res.Mail = append(res.Mail, model.MailPolicy{Domain: dom})
 				mailWG.Add(1)
@@ -282,6 +328,32 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 	}
 	defer func() { r.Duration = time.Since(start).Round(time.Millisecond).String() }()
 
+	if j.Proto == "dnssec" {
+		r.Protocol, r.Service = "dnssec", "DNSSEC zone"
+		if !cfg.enabled("dns") {
+			r.Error = "DNS/DNSSEC checks disabled"
+			return r
+		}
+		resolver := j.Resolver
+		if resolver == "" {
+			resolver = cfg.Resolver
+		}
+		if resolver != "" && !strings.Contains(resolver, "]:") && strings.Count(resolver, ":") != 1 {
+			resolver = net.JoinHostPort(strings.Trim(resolver, "[]"), "53")
+		}
+		log("DNSSEC zone check")
+		res, err := dnsscan.CheckZone(ctx, j.Host, dnsscan.Options{Timeout: cfg.Timeout, Resolver: resolver, Now: cfg.Now, Dial: cfg.Dial})
+		if err != nil {
+			r.Error = err.Error()
+			log("error: " + err.Error())
+			return r
+		}
+		r.DNS = res
+		AssessDNSSEC(&r, cfg)
+		log("done, grade " + r.Grade)
+		return r
+	}
+
 	// Resolve once so every probe hits the same address.
 	ip := ""
 	if net.ParseIP(j.Host) == nil && cfg.Dial == nil {
@@ -318,6 +390,10 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		switch {
 		case j.Port == 22 || j.Port == 2222:
 			proto = "ssh"
+		case j.Port == 500 || j.Port == 4500:
+			proto = "ike"
+		case j.Port == 53:
+			proto = "dns"
 		case starttls != "":
 			proto = "tls"
 		default:
@@ -333,7 +409,44 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 			}
 		}
 	}
-	if proto == "ssh" {
+	family := proto
+	if starttls == "rdp" {
+		family = "rdp"
+	}
+	if !cfg.enabled(family) {
+		r.Protocol, r.Error = family, family+" checks disabled"
+		log(r.Error)
+		return r
+	}
+	switch proto {
+	case "ike":
+		r.Protocol = "ike"
+		log(fmt.Sprintf("IKE probe (UDP %d)", j.Port))
+		res, err := ikescan.Scan(ctx, dialHost, j.Port, ikescan.Options{Timeout: cfg.Timeout, Quick: cfg.Quick, Dial: cfg.Dial})
+		if err != nil {
+			r.Error = err.Error()
+			log("error: " + err.Error())
+			return r
+		}
+		r.IKE = res
+		AssessIKE(&r)
+		log("done, grade " + r.Grade)
+		return r
+	case "dns":
+		r.Protocol = "dns"
+		log("DNS server checks")
+		res, err := dnsscan.CheckServer(ctx, dialHost, j.Port, dnsscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial})
+		if err != nil {
+			r.Error = err.Error()
+			r.Protocol = "closed"
+			log("error: " + err.Error())
+			return r
+		}
+		r.DNS = res
+		AssessDNSServer(&r)
+		log("done, grade " + r.Grade)
+		return r
+	case "ssh":
 		r.Protocol = "ssh"
 		log("SSH scan")
 		res, err := sshscan.Scan(ctx, dialHost, j.Port, sshscan.Options{Timeout: cfg.Timeout, Now: cfg.Now, Log: log, Dial: cfg.Dial,
@@ -354,7 +467,28 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		log("done, grade " + r.Grade)
 		return r
 	}
+	if starttls == "rdp" {
+		log("RDP security negotiation")
+		rr, err := rdpscan.Scan(ctx, dialHost, j.Port, rdpscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial})
+		if err != nil {
+			r.Protocol, r.Error = "closed", err.Error()
+			if !isConnErr(err) {
+				r.Protocol = "unknown"
+			}
+			log("error: " + err.Error())
+			return r
+		}
+		r.RDP = rr
+		if !rdpscan.TLSCapable(rr) || !cfg.enabled("tls") {
+			r.Protocol = "rdp"
+			AssessRDPOnly(&r)
+			return r
+		}
+	}
 	r.Protocol = "tls"
+	if r.RDP != nil {
+		r.Protocol = "rdp"
+	}
 	if starttls != "" {
 		log("TLS scan via STARTTLS " + starttls)
 	} else {
@@ -380,6 +514,9 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 	}
 	tlsscan.SortSuites(res.CipherSuites)
 	r.TLS = res
+	if r.RDP != nil {
+		r.Protocol = "rdp"
+	}
 	AssessTLS(&r)
 	log(fmt.Sprintf("done, grade %s (%d connections)", r.Grade, sc.Connections()))
 	return r
@@ -437,4 +574,32 @@ func SortServices(s []model.ServiceResult) {
 		}
 		return s[i].Port < s[j].Port
 	})
+}
+
+// dnssecZone recognises "dnssec:example.com" and "dnssec:example.com@resolver".
+func dnssecZone(spec string) (zone, resolver string, ok bool) {
+	if !strings.HasPrefix(strings.ToLower(spec), "dnssec:") {
+		return "", "", false
+	}
+	z := strings.TrimSpace(spec[7:])
+	if i := strings.Index(z, "@"); i >= 0 {
+		z, resolver = z[:i], z[i+1:]
+	}
+	z = strings.Trim(z, "./")
+	return strings.ToLower(z), resolver, z != ""
+}
+
+// ikeHost recognises "ike://host" and "ipsec://host".
+func ikeHost(spec string) (string, bool) {
+	l := strings.ToLower(spec)
+	for _, p := range []string{"ike://", "ipsec://"} {
+		if strings.HasPrefix(l, p) {
+			h := strings.TrimSuffix(spec[len(p):], "/")
+			if i := strings.LastIndex(h, ":"); i > 0 && !strings.Contains(h, "]") && strings.Count(h, ":") == 1 {
+				h = h[:i]
+			}
+			return strings.Trim(h, "[]"), h != ""
+		}
+	}
+	return "", false
 }

@@ -20,12 +20,14 @@ var Service = map[int]string{
 	21:    "ftp (STARTTLS)",
 	22:    "ssh",
 	25:    "smtp (STARTTLS)",
+	53:    "dns (UDP/TCP)",
 	110:   "pop3 (STARTTLS)",
 	119:   "nntp (STARTTLS)",
 	143:   "imap (STARTTLS)",
 	389:   "ldap (STARTTLS)",
 	443:   "https",
 	465:   "smtps",
+	500:   "ike (UDP)",
 	563:   "nntps",
 	587:   "submission (STARTTLS)",
 	636:   "ldaps",
@@ -48,6 +50,7 @@ var Service = map[int]string{
 	3389:  "rdp (TLS)",
 	4190:  "managesieve (STARTTLS)",
 	4443:  "https-alt",
+	4500:  "ipsec-nat-t (UDP)",
 	5061:  "sips",
 	5222:  "xmpp-client (STARTTLS)",
 	5223:  "xmpp-client-tls",
@@ -71,8 +74,24 @@ var Service = map[int]string{
 var CommonPorts = []int{21, 22, 25, 110, 143, 389, 443, 465, 587, 636, 853, 990, 993, 995,
 	1443, 2222, 3306, 3389, 5222, 5432, 5671, 5986, 6443, 8443, 8883, 9443}
 
-// TLSPorts returns every port in Service ("tls" keyword), sorted.
+// UDP-only (or DNS) service ports that are not TLS/SSH.
+var nonTLS = map[int]bool{53: true, 500: true, 4500: true}
+
+// TLSPorts returns every TLS, STARTTLS and SSH port ("tls" keyword).
 func TLSPorts() []int {
+	out := make([]int, 0, len(Service))
+	for p := range Service {
+		if !nonTLS[p] {
+			out = append(out, p)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// AllPorts returns every named port, including DNS (53) and IKE (UDP 500,
+// 4500) ("all" keyword).
+func AllPorts() []int {
 	out := make([]int, 0, len(Service))
 	for p := range Service {
 		out = append(out, p)

@@ -12,6 +12,9 @@ import (
 func AssessTLS(s *model.ServiceResult) {
 	t := s.TLS
 	var f []model.Finding
+	if s.RDP != nil {
+		f = append(f, rdpFindings(s.RDP)...)
+	}
 	add := func(sev model.Severity, cat, title, detail string) {
 		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
 	}

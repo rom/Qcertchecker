@@ -69,7 +69,7 @@ func finishGraded(s *model.ServiceResult, f []model.Finding, caps []gradeCap, ht
 		}
 		g = worse(g, c.grade)
 	}
-	if g == "A" && s.Quantum != nil && s.Quantum.KeyExchange != model.QuantumVulnerable {
+	if g == "A" && s.Quantum != nil && (s.Quantum.KeyExchange == model.QuantumHybrid || s.Quantum.KeyExchange == model.QuantumSafe) {
 		if http == nil || http.Error != "" || http.HSTSMaxAge >= hstsMinAge {
 			g = "A+"
 		}

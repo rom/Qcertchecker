@@ -182,6 +182,41 @@ func writeMarkdown(w io.Writer, r *model.ScanResult) error {
 				}
 			}
 		}
+		if r := s.RDP; r != nil {
+			fmt.Fprintf(&b, "**RDP:** NLA required %v · standard RDP security %v\n\n| Security layer | Supported | Detail |\n|---|---|---|\n", r.NLARequired, r.StandardSecurity)
+			for _, p := range r.Protocols {
+				fmt.Fprintf(&b, "| %s | %v | %s |\n", p.Name, p.Supported, mdEsc(p.Detail))
+			}
+			b.WriteString("\n")
+		}
+		if k := s.IKE; k != nil {
+			fmt.Fprintf(&b, "**IKE (UDP %d):** IKEv2 %v · IKEv1 main %v · aggressive %v · aggressive+PSK %v · preferred group %s\n\n", k.Port, k.IKEv2, k.IKEv1MainMode, k.IKEv1Aggressive, k.IKEv1AggressivePSK, k.PreferredGroup)
+			b.WriteString("| Type | Transform | Supported | Strength | Quantum |\n|---|---|---|---|---|\n")
+			for _, x := range k.Transforms {
+				fmt.Fprintf(&b, "| %s | %s | %v | %s | %s |\n", x.Type, mdEsc(x.Name), x.Supported, x.Strength, x.Quantum)
+			}
+			b.WriteString("\n")
+		}
+		if d := s.DNS; d != nil {
+			if d.Zone == "" {
+				fmt.Fprintf(&b, "**DNS server:** UDP %v · TCP %v · EDNS %v · recursive %v · open resolver %v · version %s\n\n", d.UDP, d.TCP, d.EDNS, d.Recursive, d.OpenResolver, mdEsc(d.Version))
+			} else {
+				fmt.Fprintf(&b, "**DNSSEC %s:** signed %v · secure chain %v · denial %s\n\n| Record | Tag | Detail |\n|---|---|---|\n", d.Zone, d.Signed, d.Secure, d.Denial)
+				for _, k := range d.Keys {
+					fmt.Fprintf(&b, "| DNSKEY %s | %d | %s %d bits (%s) |\n", k.Role, k.Tag, k.AlgName, k.Bits, k.Strength)
+				}
+				for _, x := range d.DS {
+					fmt.Fprintf(&b, "| DS | %d | %s, matches %v |\n", x.Tag, x.DigestName, x.Matches)
+				}
+				for _, sg := range d.Signatures {
+					fmt.Fprintf(&b, "| RRSIG %s | %d | expires %s (%d days) |\n", sg.Covers, sg.Tag, sg.Expiration.Format("2006-01-02"), sg.DaysLeft)
+				}
+				for _, ns := range d.Nameservers {
+					fmt.Fprintf(&b, "| NS %s | | %s UDP %v TCP %v serial %d |\n", ns.Name, ns.IP, ns.UDP, ns.TCP, ns.Serial)
+				}
+				b.WriteString("\n")
+			}
+		}
 		if h := s.SSH; h != nil {
 			fmt.Fprintf(&b, "**Banner:** `%s` · strict KEX: %v\n\n", mdEsc(h.Banner), h.StrictKex)
 			for _, sec := range []struct {

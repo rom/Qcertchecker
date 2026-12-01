@@ -353,15 +353,30 @@ func textService(t *tw, s model.ServiceResult) {
 		t.f("  %s %s\n", t.c(cRed, "error:"), s.Error)
 	}
 	if s.Quantum != nil {
+		na := func(q model.Quantum) string {
+			if q == "" {
+				return "n/a"
+			}
+			return string(q)
+		}
 		t.f("  Quantum readiness: key exchange %s, authentication %s\n    %s\n",
-			t.c(quantumColor(s.Quantum.KeyExchange), string(s.Quantum.KeyExchange)),
-			t.c(quantumColor(s.Quantum.Authentication), string(s.Quantum.Authentication)), s.Quantum.Verdict)
+			t.c(quantumColor(s.Quantum.KeyExchange), na(s.Quantum.KeyExchange)),
+			t.c(quantumColor(s.Quantum.Authentication), na(s.Quantum.Authentication)), s.Quantum.Verdict)
+	}
+	if s.RDP != nil {
+		textRDP(t, s.RDP)
 	}
 	if s.TLS != nil {
 		textTLS(t, s.TLS)
 	}
 	if s.SSH != nil {
 		textSSH(t, s.SSH)
+	}
+	if s.IKE != nil {
+		textIKE(t, s.IKE)
+	}
+	if s.DNS != nil {
+		textDNS(t, s.DNS)
 	}
 	if len(s.Findings) > 0 {
 		t.f("  %s\n", t.c(cBold, "Findings"))
@@ -638,4 +653,88 @@ func SortedSeverities(f []model.Finding) []string {
 		out = append(out, fmt.Sprintf("%d %s", m[k], k))
 	}
 	return out
+}
+
+func onOff(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+func textRDP(t *tw, r *model.RDPResult) {
+	t.f("  %s NLA required: %s  standard RDP security: %s\n", t.c(cBold, "RDP:"), onOff(r.NLARequired), onOff(r.StandardSecurity))
+	for _, p := range r.Protocols {
+		col := cDim
+		if p.Supported {
+			col = cGreen
+			if p.Flag == 0 {
+				col = cRed
+			}
+		}
+		t.f("      %-32s %s %s\n", p.Name, t.c(col, onOff(p.Supported)), t.c(cDim, p.Detail))
+	}
+}
+
+func textIKE(t *tw, r *model.IKEResult) {
+	natt := ""
+	if r.NATT {
+		natt = " (NAT-T)"
+	}
+	t.f("  %s UDP %d%s  IKEv2: %s  IKEv1 main: %s  aggressive: %s  aggressive+PSK: %s\n", t.c(cBold, "IKE:"), r.Port, natt,
+		onOff(r.IKEv2), onOff(r.IKEv1MainMode), onOff(r.IKEv1Aggressive), onOff(r.IKEv1AggressivePSK))
+	t.f("  Preferred group: %s  cookie: %s  fragmentation: %s  intermediate: %s  CERTREQ CAs: %d\n",
+		r.PreferredGroup, onOff(r.CookieRequired), onOff(r.Fragmentation), onOff(r.Intermediate), r.CertRequests)
+	if len(r.VendorIDs) > 0 {
+		t.f("  Vendor IDs: %s\n", strings.Join(r.VendorIDs, ", "))
+	}
+	for _, x := range r.Transforms {
+		if !x.Supported {
+			continue
+		}
+		t.f("      %-11s %-46s %-11s %s\n", x.Type, x.Name, t.c(strengthColor(x.Strength), x.Strength), t.c(quantumColor(x.Quantum), string(x.Quantum)))
+	}
+}
+
+func textDNS(t *tw, r *model.DNSResult) {
+	if r.Zone == "" {
+		v := "—"
+		if r.Validates != nil {
+			v = onOff(*r.Validates)
+		}
+		t.f("  %s UDP: %s  TCP: %s  EDNS: %s  recursive: %s  open resolver: %s  validates DNSSEC: %s  version: %s\n", t.c(cBold, "DNS:"),
+			onOff(r.UDP), onOff(r.TCP), onOff(r.EDNS), onOff(r.Recursive), onOff(r.OpenResolver), v, r.Version)
+		return
+	}
+	t.f("  %s zone %s via %s  signed: %s  secure chain: %s", t.c(cBold, "DNSSEC:"), r.Zone, r.Resolver, onOff(r.Signed), onOff(r.Secure))
+	if r.Denial != "" {
+		t.f("  denial: %s", r.Denial)
+		if r.Denial == "NSEC3" {
+			t.f(" (iterations %d, salt %q, opt-out %s)", r.NSEC3Iter, r.NSEC3Salt, onOff(r.NSEC3OptOut))
+		}
+	}
+	t.f("\n")
+	for _, k := range r.Keys {
+		t.f("      DNSKEY %-5d %s %-18s %4d bits %s\n", k.Tag, k.Role, k.AlgName, k.Bits, t.c(strengthColor(k.Strength), k.Strength))
+	}
+	for _, d := range r.DS {
+		m := t.c(cRed, "does not match")
+		if d.Matches {
+			m = t.c(cGreen, "matches")
+		}
+		t.f("      DS     %-5d %s digest %s %s\n", d.Tag, fmt.Sprint(d.Algorithm), d.DigestName, m)
+	}
+	for _, sg := range r.Signatures {
+		v := "—"
+		if sg.Valid != nil {
+			v = t.c(cGreen, "valid")
+			if !*sg.Valid {
+				v = t.c(cRed, "INVALID "+sg.Error)
+			}
+		}
+		t.f("      RRSIG  %-6s key %-5d expires %s (%d days) %s\n", sg.Covers, sg.Tag, sg.Expiration.Format("2006-01-02 15:04"), sg.DaysLeft, v)
+	}
+	for _, ns := range r.Nameservers {
+		t.f("      NS     %-30s %-15s UDP %s TCP %s serial %d recursion %s %s\n", ns.Name, ns.IP, onOff(ns.UDP), onOff(ns.TCP), ns.Serial, onOff(ns.Recursion), t.c(cDim, ns.Error))
+	}
 }

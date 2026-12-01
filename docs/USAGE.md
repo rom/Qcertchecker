@@ -19,6 +19,11 @@ Flags may appear before or after targets.
 | `ssh://host`, `sftp://host` | SSH on 22 (or the URL's port) |
 | `smtp://host`, `smtps://`, `imaps://`, `pop3s://`, `ldaps://` | the scheme's default port |
 | `mx:example.com` | every MX host of the domain on port 25 (STARTTLS), plus an MTA-STS / TLS-RPT policy check |
+| `ike://vpn.example.com`, `ipsec://…` | IKE/IPsec on UDP 500 and 4500 (NAT-T) |
+| `dnssec:example.com`, `dnssec:example.com@9.9.9.9` | DNSSEC zone check through the system resolver or the given one |
+| `host:53` | DNS server checks (open resolver, TCP, EDNS, DNSSEC validation, version) |
+| `host:500`, `host:4500` | IKE probes |
+| `host:3389` | RDP security negotiation, then TLS over RDP |
 | `10.0.0.0/28`, `10.0.0.1-20`, `10.0.0.*`, `2001:db8::1-2001:db8::ff` | ranges |
 
 Use `--targets-file FILE` (or `-iL`) to read targets one per line (`-` reads
@@ -28,7 +33,10 @@ stdin; `#` starts a comment).
 
 | Flag | Default | Description |
 |---|---|---|
-| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports) or `tls` (every port in the service table, ~45) |
+| `-p`, `--ports` | `22,443` | `443`, `443,8443`, `8000-8010`, `common` (the most deployed TLS/SSH ports), `tls` (every TLS/STARTTLS/SSH port, ~45) or `all` (also DNS 53 and IKE UDP 500/4500) |
+| `--disable` / `--enable` | all enabled | comma-separated check families to skip / to run exclusively: `tls`, `ssh`, `rdp`, `ike`, `dns`, `mail`. A skipped endpoint is listed with "… checks disabled" |
+| `--resolver` | system resolver | resolver for `dnssec:` targets (`host` or `host:port`) |
+| `--sig-expiry-warn` / `--sig-expiry-crit` | `3` / `1` | soft and hard limits, in days, for DNSSEC signature (RRSIG) expiry |
 | `--protocol` | `auto` | `auto`, `tls` or `ssh`. `auto` uses SSH on 22/2222, STARTTLS on its known ports, and otherwise reads the server greeting |
 | `--starttls` | `auto` | `auto` picks by port: 21 ftp, 25/587/2525 smtp, 110 pop3, 119 nntp, 143 imap, 389 ldap, 3306 mysql, 3389 rdp, 4190 sieve, 5222 xmpp, 5269 xmpp-server, 5432 postgres. Otherwise `none` or one dialect |
 | `--sni` | target host | TLS server name to send |
@@ -130,6 +138,64 @@ Certificate-cache `change` findings never affect the grade.
   ML-DSA-87 / SLH-DSA-256) and hybrids over pure lattice schemes. A low
   finding flags pure ML-KEM without a classical hybrid.
 
+## RDP, IKE and DNS ratings
+
+**RDP**
+
+| Finding | Severity | Notes |
+|---|---|---|
+| Standard RDP security accepted | high | RC4, no server authentication: on-path attackers can decrypt |
+| NLA (CredSSP) not required | medium | pre-authentication exposure, e.g. BlueKeep CVE-2019-0708 |
+| TLS checks | — | the full TLS analysis runs on the RDP certificate, which is often self-signed, giving grade T |
+
+**IKE / IPsec**
+
+| Finding | Severity |
+|---|---|
+| IKEv1 Aggressive Mode with PSK (offline PSK cracking) | high |
+| Insecure transforms (DES, NULL, MD5, DH groups 1/2/22) | high |
+| Weak preferred DH group | high |
+| IKEv1 enabled (deprecated by RFC 9395) | medium |
+| Weak transforms (3DES, SHA-1, MODP-1536, groups 23/24) | medium |
+| No ML-KEM additional key exchange | low |
+| ML-KEM-768 offered but not ML-KEM-1024 (CIRG advice) | info |
+
+DH groups follow RFC 8247.
+
+**DNS server**
+
+| Finding | Severity |
+|---|---|
+| Open recursive resolver on a public address | high |
+| Resolver does not validate DNSSEC | medium |
+| No TCP | medium |
+| No EDNS | low |
+| version.bind disclosed | low |
+
+**DNSSEC zone**
+
+| Finding | Severity |
+|---|---|
+| DS does not match any DNSKEY | critical |
+| Invalid signature | critical |
+| Expired signature | critical |
+| Signature within the hard limit | high |
+| Signature within the soft limit | medium |
+| Insecure algorithm (RSAMD5, DSA, ECC-GOST) or RSA < 1024 bits | high |
+| RSASHA1 algorithms or RSA < 2048 bits | medium |
+| No DS at the parent (island of trust) | medium |
+| Nameserver issues: different SOA serials, no TCP, recursion, unreachable | medium |
+| SHA-1 DS digest | low |
+| NSEC3 iterations > 0 (medium above 100) | low |
+| Unsigned zone | low |
+| Single nameserver | low |
+| NSEC zone walking | info |
+| NSEC3 salt | info |
+
+The resolver must return the zone's SOA. If it doesn't (some DNS proxies
+answer only A/AAAA queries), the check reports an error instead of a false
+"unsigned".
+
 ## Certificate cache
 
 Every served certificate chain (one entry per key type per `host:port`),
@@ -187,7 +253,7 @@ See `internal/model/model.go`.
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/scan` | start a scan. Body: `{targets, ports, protocol, starttls, sni, mode: "full" or "quick", timeoutSec, concurrency (1–256), expiryWarnDays, expiryCritDays, safe, noCache}`. Returns `{id}` |
+| `POST /api/scan` | start a scan. Body: `{targets, ports, protocol, starttls, sni, mode: "full" or "quick", timeoutSec, concurrency (1–256), expiryWarnDays, expiryCritDays, safe, noCache, disable: ["rdp","ike","dns",…], resolver}`. Returns `{id}` |
 | `GET /api/jobs/{id}` | `{status, done, total, log[], result}` |
 | `POST /api/jobs/{id}/cancel` | cancel a running scan |
 | `POST /api/files` | multipart upload: `files` parts and/or a `pem` text field; optional `expiryWarnDays`, `expiryCritDays`, `noCache`. Returns `{id, result}` |
@@ -199,6 +265,35 @@ See `internal/model/model.go`.
 
 The GUI binds to localhost by default. If you expose it, set `--web-pass`:
 anyone who can reach it can make the host scan arbitrary targets.
+
+## Other services worth checking (roadmap)
+
+Not implemented yet. These are the crypto-bearing services where scanning
+pays off most:
+
+- **SMB (TCP 445)**: SMBv1 enabled, message signing not required, SMB 3
+  encryption, NTLMv1. These cause frequent real-world compromises.
+- **Kerberos (TCP/UDP 88)**: the encryption types an AS-REQ reveals
+  (RC4-HMAC/DES still enabled, which enables Kerberoasting), and
+  pre-authentication not required (AS-REP roasting).
+- **SNMPv3 (UDP 161)**: engine discovery; MD5/SHA-1 authentication and DES
+  privacy. SNMPv1/v2c community strings in clear text.
+- **OpenVPN (UDP/TCP 1194)**: TLS control channel, tls-auth/tls-crypt
+  presence, legacy ciphers (BF-CBC).
+- **WireGuard (UDP 51820)**: presence only; its fixed Noise suite is not
+  post-quantum unless a PSK is used.
+- **QUIC / HTTP/3 (UDP 443)**: TLS 1.3 inside QUIC, and ML-KEM support
+  there.
+- **NTS (TCP 4460)**: authenticated time; NTS-KE is TLS 1.3.
+- **IPMI / BMC (UDP 623)**: RAKP password-hash disclosure, cipher zero.
+- **VNC (TCP 5900)**: security types None or VNC-auth (DES).
+- **LDAP signing / channel binding**, **MSSQL (TDS) TLS (TCP 1433)**,
+  **MongoDB / Redis TLS**, **RadSec (TCP 2083)**.
+- **DNS records that protect TLS**: CAA (restricts which CAs may issue),
+  DANE/TLSA for SMTP and HTTPS. The DNS client in `internal/dnsscan` makes
+  these straightforward next steps.
+- **PKI endpoints**: OCSP responder health, CRL freshness and expiry,
+  Certificate Transparency monitoring for unexpected issuance (crt.sh).
 
 ## Limitations
 

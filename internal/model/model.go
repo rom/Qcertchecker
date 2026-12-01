@@ -355,6 +355,130 @@ type SSHResult struct {
 	FirstKexFollows bool           `json:"firstKexFollows,omitempty"`
 }
 
+// RDPProtocol is one RDP security layer and whether the server accepts it.
+type RDPProtocol struct {
+	Name      string `json:"name"` // "Standard RDP security", "TLS", "CredSSP (NLA)", "RDSTLS", "CredSSP with early user auth"
+	Flag      uint32 `json:"flag"`
+	Supported bool   `json:"supported"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// RDPResult describes an RDP server's security negotiation.
+type RDPResult struct {
+	Protocols []RDPProtocol `json:"protocols"`
+	// NLARequired: the server refuses every protocol except CredSSP.
+	NLARequired bool `json:"nlaRequired"`
+	// StandardSecurity: legacy RDP encryption (RC4, no server auth) accepted.
+	StandardSecurity bool   `json:"standardSecurity"`
+	Error            string `json:"error,omitempty"`
+}
+
+// IKETransform is one IKE transform the server accepted (or refused).
+type IKETransform struct {
+	Type      string  `json:"type"` // "encryption", "prf", "integrity", "dh", "addke"
+	ID        int     `json:"id"`
+	KeyLen    int     `json:"keyLength,omitempty"`
+	Name      string  `json:"name"`
+	Supported bool    `json:"supported"`
+	Strength  string  `json:"strength"`
+	Quantum   Quantum `json:"quantum,omitempty"`
+	Note      string  `json:"note,omitempty"`
+}
+
+// IKEResult describes an IKE/IPsec responder.
+type IKEResult struct {
+	Port int  `json:"port"`
+	NATT bool `json:"natt"` // probed with the RFC 3948 non-ESP marker (UDP 4500)
+
+	IKEv2 bool `json:"ikev2"`
+	// IKEv1MainMode / IKEv1Aggressive: legacy IKEv1 exchanges answered.
+	IKEv1MainMode   bool `json:"ikev1MainMode"`
+	IKEv1Aggressive bool `json:"ikev1Aggressive"`
+	// IKEv1AggressivePSK: aggressive mode with pre-shared keys answered
+	// (the response hash allows offline PSK cracking).
+	IKEv1AggressivePSK bool `json:"ikev1AggressivePsk"`
+
+	Transforms     []IKETransform `json:"transforms,omitempty"`
+	PreferredGroup string         `json:"preferredGroup,omitempty"`
+	CookieRequired bool           `json:"cookieRequired,omitempty"`
+	Fragmentation  bool           `json:"fragmentation,omitempty"`
+	Intermediate   bool           `json:"intermediateExchange,omitempty"` // RFC 9242
+	CertRequests   int            `json:"certRequests,omitempty"`         // CA hashes in CERTREQ
+	VendorIDs      []string       `json:"vendorIds,omitempty"`
+	Error          string         `json:"error,omitempty"`
+}
+
+// DNSKey is one DNSKEY record.
+type DNSKey struct {
+	Tag       uint16  `json:"keyTag"`
+	Flags     uint16  `json:"flags"`
+	Role      string  `json:"role"` // KSK / ZSK
+	Algorithm int     `json:"algorithm"`
+	AlgName   string  `json:"algorithmName"`
+	Bits      int     `json:"bits,omitempty"`
+	Quantum   Quantum `json:"quantum,omitempty"`
+	Strength  string  `json:"strength"`
+}
+
+// DNSDS is one DS record at the parent.
+type DNSDS struct {
+	Tag        uint16 `json:"keyTag"`
+	Algorithm  int    `json:"algorithm"`
+	DigestType int    `json:"digestType"`
+	DigestName string `json:"digestName"`
+	Matches    bool   `json:"matchesDnskey"`
+}
+
+// DNSSig is one RRSIG and its verification result.
+type DNSSig struct {
+	Covers     string    `json:"covers"` // RR type covered
+	Tag        uint16    `json:"keyTag"`
+	Algorithm  int       `json:"algorithm"`
+	Inception  time.Time `json:"inception"`
+	Expiration time.Time `json:"expiration"`
+	DaysLeft   int       `json:"daysLeft"`
+	Valid      *bool     `json:"valid,omitempty"`
+	Error      string    `json:"error,omitempty"`
+}
+
+// DNSNameserver is one authoritative server of a zone.
+type DNSNameserver struct {
+	Name      string `json:"name"`
+	IP        string `json:"ip,omitempty"`
+	UDP       bool   `json:"udp"`
+	TCP       bool   `json:"tcp"`
+	Serial    uint32 `json:"serial,omitempty"`
+	Recursion bool   `json:"recursion,omitempty"` // answers recursive queries
+	Error     string `json:"error,omitempty"`
+}
+
+// DNSResult holds DNS server and/or DNSSEC zone checks.
+type DNSResult struct {
+	// Server checks (a host on port 53).
+	UDP          bool   `json:"udp"`
+	TCP          bool   `json:"tcp"`
+	Recursive    bool   `json:"recursive"`
+	OpenResolver bool   `json:"openResolver"`
+	Validates    *bool  `json:"validatesDnssec,omitempty"`
+	Version      string `json:"version,omitempty"` // version.bind
+	EDNS         bool   `json:"edns"`
+
+	// Zone checks (dnssec:zone targets).
+	Zone        string          `json:"zone,omitempty"`
+	Resolver    string          `json:"resolver,omitempty"`
+	Signed      bool            `json:"signed"`
+	Secure      bool            `json:"secure"` // DS→DNSKEY→RRSIG chain verified
+	Keys        []DNSKey        `json:"keys,omitempty"`
+	DS          []DNSDS         `json:"ds,omitempty"`
+	Signatures  []DNSSig        `json:"signatures,omitempty"`
+	Denial      string          `json:"denial,omitempty"` // NSEC / NSEC3
+	NSEC3Iter   int             `json:"nsec3Iterations,omitempty"`
+	NSEC3Salt   string          `json:"nsec3Salt,omitempty"`
+	NSEC3OptOut bool            `json:"nsec3OptOut,omitempty"`
+	Nameservers []DNSNameserver `json:"nameservers,omitempty"`
+	Error       string          `json:"error,omitempty"`
+}
+
 // QuantumSummary is a plain-language post-quantum readiness verdict.
 type QuantumSummary struct {
 	// KeyExchange: does the service support a PQ/hybrid key exchange
@@ -377,6 +501,9 @@ type ServiceResult struct {
 
 	TLS *TLSResult `json:"tls,omitempty"`
 	SSH *SSHResult `json:"ssh,omitempty"`
+	RDP *RDPResult `json:"rdp,omitempty"`
+	IKE *IKEResult `json:"ike,omitempty"`
+	DNS *DNSResult `json:"dns,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`

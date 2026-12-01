@@ -67,6 +67,37 @@ dependencies. The focus here is certificates and crypto rather than PHP.
 - **HTTP security headers** on HTTPS ports: HSTS (max-age,
   includeSubDomains, preload), compression (BREACH), HPKP.
 
+### RDP, IKE/IPsec and DNS/DNSSEC
+Each family can be switched off with `--disable rdp,ike,dns` or selected
+exclusively with `--enable`. The GUI has checkboxes for the same.
+- **RDP** (TCP 3389): probes which security layers the server accepts
+  (standard RDP security, TLS, CredSSP/NLA, CredSSP with early user auth,
+  RDSTLS). It flags legacy RDP security (RC4, no server authentication) and
+  NLA not being required. The full TLS analysis then runs on the RDP
+  certificate.
+- **IKE / IPsec VPN** (UDP 500, and 4500 with NAT-T framing; target
+  `ike://host`):
+  - IKEv2 IKE_SA_INIT probes enumerate every accepted encryption, PRF,
+    integrity and DH transform, the preferred DH group, and **ML-KEM
+    additional key exchanges** (RFC 9370, post-quantum).
+  - Also reported: cookies, fragmentation, IKE_INTERMEDIATE, CERTREQ CA
+    count and Vendor IDs.
+  - Legacy **IKEv1** Main Mode and **Aggressive Mode with a pre-shared
+    key** are detected; the latter's PSK hash can be cracked offline.
+  - No IKE SA is completed.
+- **DNS servers** (port 53, UDP and TCP): open recursive resolver
+  (amplification), DNSSEC validation (dnssec-failed.org must SERVFAIL),
+  TCP and EDNS support, `version.bind` disclosure.
+- **DNSSEC zones** (`dnssec:example.com`, or `dnssec:example.com@resolver`):
+  - The DS → DNSKEY → RRSIG chain is **verified cryptographically** (RSA,
+    ECDSA P-256/P-384, Ed25519).
+  - **Signature expiry** is checked with its own soft/hard limits
+    (`--sig-expiry-warn` / `--sig-expiry-crit`, defaults 3 and 1 days).
+  - Algorithms and key sizes are rated per RFC 8624, as are DS digest
+    types, NSEC zone walking and NSEC3 iterations/salt (RFC 9276).
+  - Each nameserver is checked for UDP/TCP reachability, SOA-serial
+    consistency and recursion.
+
 ### E-mail domains
 - An `mx:example.com` target scans every MX host on port 25 with STARTTLS,
   in the spirit of CheckTLS's receiver test.
@@ -202,6 +233,12 @@ qcertchecker -p tls -t 32 --sort grade --desc 192.0.2.0/28
 # Mail domain: MX hosts over STARTTLS + MTA-STS / TLS-RPT
 qcertchecker mx:example.com
 
+# VPN gateway, DNSSEC zone, a nameserver and an RDP host
+qcertchecker ike://vpn.example.com dnssec:example.com ns1.example.com:53 rdp.example.com:3389
+
+# Every known port (TCP + UDP 53/500/4500) but without IKE and DNS checks
+qcertchecker -p all --disable ike,dns 192.0.2.0/28
+
 # Stricter expiry limits; skip intrusive probes
 qcertchecker --expiry-warn 45 --expiry-crit 14 --safe example.com
 
@@ -254,6 +291,9 @@ internal/certinfo     X.509 / CSR / CRL / key / SSH key analysis, PQC OIDs, find
 internal/certfile     file-format detection (PEM, DER, PKCS#7, PKCS#12, OpenSSH, RFC 4716…)
 internal/scanner      target expansion, protocol detection, concurrency, grading, mail policy
 internal/certcache    certificate cache, change detection, exclusions
+internal/rdpscan      RDP security-layer negotiation probe
+internal/ikescan      IKEv2/IKEv1 responder probe (UDP 500/4500), transform enumeration
+internal/dnsscan      DNS wire client, DNS server checks, DNSSEC chain validation
 internal/report       text / JSON / CSV / Markdown / HTML / PDF writers
 internal/web          web GUI (embedded assets) and JSON API
 internal/target, portspec   target & port parsing (from qphpscanner)

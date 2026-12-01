@@ -3,6 +3,22 @@
 ## Unreleased
 
 ### Added
+- **RDP** checks: security-layer negotiation (standard RDP security, TLS,
+  CredSSP/NLA, RDSTLS) followed by TLS analysis of the RDP certificate.
+- **IKE/IPsec** checks (UDP 500/4500):
+  - IKEv2 transform enumeration, preferred DH group, ML-KEM additional
+    key exchanges (RFC 9370), fragmentation/intermediate/CERTREQ/Vendor
+    IDs.
+  - IKEv1 Main and Aggressive Mode detection, including PSK.
+- **DNS server** checks (open resolver, DNSSEC validation, TCP/EDNS,
+  version) and **DNSSEC zone** checks (`dnssec:zone`):
+  - cryptographic DS→DNSKEY→RRSIG validation;
+  - RRSIG expiry with its own limits;
+  - RFC 8624 algorithm and RFC 9276 NSEC3 checks;
+  - nameserver consistency.
+- `--enable` / `--disable` per check family (tls, ssh, rdp, ike, dns,
+  mail), `--resolver`, `--sig-expiry-warn` / `--sig-expiry-crit`, port
+  keyword `all`, targets `ike://host` and `dnssec:zone[@resolver]`.
 - **Vulnerability checks**:
   - Active probes: Heartbleed, OpenSSL CCS injection, ROBOT, TLS version
     intolerance and GREASE intolerance. `--safe` skips the intrusive ones.
