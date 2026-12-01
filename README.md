@@ -120,6 +120,24 @@ Switch these off with `--disable smb,kerberos`.
   - The realm comes from `--krb-realm`, the target, or the host name. A
     wrong-realm reply is followed automatically.
 
+### SNMP and OpenVPN
+Switch these off with `--disable snmp,openvpn`.
+- **SNMP** (UDP 161, or `snmp://host`):
+  - An unauthenticated SNMPv3 discovery returns the engine ID (vendor, and
+    often a MAC or IP address), boots and uptime.
+  - SNMPv1 and v2c GetRequests for sysDescr test whether `public`, or the
+    communities given with `--snmp-communities`, grant read access.
+  - Flags readable communities (clear text) and missing SNMPv3. Nothing is
+    ever written.
+- **OpenVPN** (UDP/TCP 1194, or `openvpn://host`, `openvpn+tcp://host`):
+  - Sends an unauthenticated hard-reset. A server using tls-auth or
+    tls-crypt drops it; one that answers is flagged, because anyone can
+    reach its TLS stack.
+  - When it answers, TLS is carried through the control channel (packet
+    IDs and ACKs), so the full TLS analysis runs: versions, cipher suites,
+    groups, certificate chain and vulnerabilities. No VPN session is set
+    up.
+
 ### Intermediate certificates
 Served chains and uploaded bundles are both analysed:
 - **Missing intermediates** are detected and, like browsers do, fetched
@@ -287,6 +305,9 @@ qcertchecker mx:example.com
 # File server and domain controller
 qcertchecker smb://fs.corp.example kerberos://CORP.EXAMPLE@dc1.corp.example
 
+# Switch (SNMP with extra communities) and an OpenVPN server
+qcertchecker --snmp-communities public,private snmp://sw1.example.com openvpn://vpn.example.com
+
 # VPN gateway, DNSSEC zone, a nameserver and an RDP host
 qcertchecker ike://vpn.example.com dnssec:example.com ns1.example.com:53 rdp.example.com:3389
 
@@ -350,6 +371,8 @@ internal/ikescan      IKEv2/IKEv1 responder probe (UDP 500/4500), transform enum
 internal/dnsscan      DNS wire client, DNS server checks, DNSSEC chain validation
 internal/smbscan      SMB 1/2/3 negotiation, signing/encryption, NTLM challenge info
 internal/krbscan      Kerberos AS-REQ probes: etypes, pre-auth, clock skew
+internal/snmpscan     SNMPv3 engine discovery, SNMPv1/v2c community checks
+internal/ovpnscan     OpenVPN control channel: reset probe, TLS tunnelled over it
 internal/chaincheck   chain analysis: missing intermediates (AIA), intermediate problems
 internal/i18n         translation catalogs (English, Swedish)
 internal/report       text / JSON / CSV / Markdown / HTML / PDF writers

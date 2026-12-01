@@ -483,6 +483,8 @@ details.adv { margin: 10px 0 12px; border: var(--bw) solid var(--border); border
 details.adv > summary { cursor: pointer; font-size: .82rem; font-weight: 600; color: var(--text-dim); }
 details.adv[open] > summary { margin-bottom: 8px; }
 details.adv .hint { margin-bottom: 4px; }
+pre.sysdescr { margin: 0; font-family: var(--mono); font-size: .74rem; white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow: auto; }
+.vstat.mono { font-family: var(--mono); font-weight: 600; }
 
 /* change tracking / cache */
 .badge.chg { font-weight: 700; }

@@ -860,7 +860,7 @@
   }
 
   // ------------------------------------------------- RDP / IKE / DNS(SEC)
-  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos" };
+  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN" };
   const protoName = (p) => PROTO_NAMES[p] || _v("proto", p || "unknown");
   function protoPill(p) {
     return el("span", { class: "proto proto-svc proto-" + (PROTO_NAMES[p] ? p : "other"), text: protoName(p) });
@@ -1037,6 +1037,44 @@
     }
     if (k.error) out.push(el("p", { class: "error", text: _t("Kerberos error: {err}", { err: k.error }) }));
     return sub("Kerberos", null, out);
+  }
+
+  // ------------------------------------------------------------ SNMP
+  const snmpOpen = (m) => !!m && (isArr(m.v1Communities) || isArr(m.v2cCommunities));
+  function communityPills(list) {
+    return el("span", { class: "pill-row" }, list.map((c) => el("span", { class: "vstat vs-bad mono", text: c, title: _t("Accepted community string (sent in clear text)") })));
+  }
+  function snmpBox(m) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell(_t("SNMPv3 available"), !!m.v3, { good: true, bad: "warn", tip: _t("Unauthenticated SNMPv3 engine discovery (RFC 3414) answered") }));
+    g.appendChild(kvCellNode(_t("SNMPv1 communities"), isArr(m.v1Communities) ? communityPills(m.v1Communities) : el("span", { class: "v-good", text: _t("none accepted") })));
+    g.appendChild(kvCellNode(_t("SNMPv2c communities"), isArr(m.v2cCommunities) ? communityPills(m.v2cCommunities) : el("span", { class: "v-good", text: _t("none accepted") })));
+    const kv = kvList();
+    kv.add(_t("Engine ID"), m.engineId, "mono");
+    kv.add(_t("Enterprise (vendor)"), m.engineEnterprise);
+    kv.add(_t("Engine ID format"), m.engineFormat ? [m.engineFormat, m.engineData ? el("span", { class: "mono", text: " · " + m.engineData }) : null] : (m.engineData || null),
+      null, _t("The engine ID can disclose a MAC address, IP address or vendor"));
+    if (m.engineBoots) kv.add(_t("Engine boots"), fmtNum(m.engineBoots));
+    kv.add(_t("Engine uptime"), m.engineUptime);
+    kv.add("sysDescr", m.sysDescr ? el("pre", { class: "sysdescr", text: m.sysDescr }) : null);
+    return sub("SNMP", null, g, kv,
+      isArr(m.v1Communities) || isArr(m.v2cCommunities) ? el("p", { class: "note v-bad", text: _t("SNMPv1/v2c community strings are passwords sent in clear text; these ones were accepted.") }) : null,
+      el("p", { class: "note", text: _t("SNMPv3 auth/priv algorithms (MD5/DES vs SHA-2/AES) cannot be determined without a valid username.") }),
+      m.error ? el("p", { class: "error", text: _t("SNMP error: {err}", { err: m.error }) }) : null);
+  }
+
+  // ------------------------------------------------------------ OpenVPN
+  function ovpnBox(o) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(textCell(_t("Transport"), o.transport ? String(o.transport).toUpperCase() : ""));
+    g.appendChild(kvCellNode(_t("Answers unauthenticated reset"), o.responded
+      ? el("span", { class: "v-warn", text: _t("yes — control channel not HMAC-protected") })
+      : el("span", { class: "v-good", text: _t("no — tls-auth / tls-crypt likely in use (or port filtered)") }),
+      _t("Reaction to an unauthenticated P_CONTROL_HARD_RESET_CLIENT_V2 packet")));
+    g.appendChild(boolCell(_t("TLS analysed through control channel"), !!o.tlsScanned, { good: null }));
+    return sub("OpenVPN", null, g,
+      el("p", { class: "note", text: _t("Data-channel ciphers (data-ciphers) are negotiated after authentication and are not visible.") }),
+      o.error ? el("p", { class: "error", text: _t("OpenVPN error: {err}", { err: o.error }) }) : null);
   }
 
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
@@ -1289,6 +1327,12 @@
     } else {
       meta.push(el("span", { text: _v("proto", s.protocol || "unknown") }));
     }
+    if (s.openvpn && s.openvpn.responded) meta.push(el("span", { class: "vstat vs-warn", text: _t("no tls-auth / tls-crypt"), title: _t("yes — control channel not HMAC-protected") }));
+    if (s.snmp) {
+      const comm = (s.snmp.v1Communities || []).concat(s.snmp.v2cCommunities || []);
+      if (comm.length) meta.push(el("span", { class: "vstat vs-bad", text: _t("community: {c}", { c: comm.join(", ") }) }));
+      if (s.snmp.v3) meta.push(el("span", { class: "tag tag-active", text: "SNMPv3" }));
+    }
     meta.push(certExpiryMeta(s));
     // count pills cover low..critical; show a single pill when the worst is only info/ok
     if (w && sevRank(w) < 2) meta.push(el("span", { title: _t("Worst finding") }, sevPill(w)));
@@ -1328,6 +1372,8 @@
       if (s.dns && (s.dns.zone || s.protocol === "dnssec")) body.appendChild(dnssecBox(s.dns, key));
       if (s.smb) body.appendChild(smbBox(s.smb, key));
       if (s.kerberos) body.appendChild(krbBox(s.kerberos, key));
+      if (s.snmp) body.appendChild(snmpBox(s.snmp));
+      if (s.openvpn) body.appendChild(ovpnBox(s.openvpn));
       if (s.tls && isArr(s.tls.vulnerabilities)) {
         const vs = s.tls.vulnerabilities;
         const nInc = vs.filter((v) => v.status === "inconclusive").length;
@@ -1477,6 +1523,16 @@
         const n1 = svcs.filter(v1).length, n2 = svcs.filter(ns).length;
         add({ id: "smbv1", n: n1, label: N_("SMBv1 enabled"), tip: N_("SMB servers still accepting SMB 1 (EternalBlue / WannaCry class)"), cls: n1 ? "stat-bad" : "stat-good", svc: v1 });
         add({ id: "smb-nosign", n: n2, label: N_("SMB signing not required"), tip: N_("SMB servers that do not require signing (NTLM relay possible)"), cls: n2 ? "stat-warn" : "stat-good", svc: ns });
+      }
+      if (svcs.some((s) => s.snmp)) {
+        const pr = (s) => snmpOpen(s.snmp);
+        const n = svcs.filter(pr).length;
+        add({ id: "snmp-open", n, label: N_("SNMP v1/v2c open"), tip: N_("SNMP agents accepting a v1/v2c community string (clear-text password)"), cls: n ? "stat-bad" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.openvpn)) {
+        const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
+        const n = svcs.filter(pr).length;
+        add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
       }
       if (svcs.some((s) => s.kerberos)) {
         const wk = (s) => krbWeak(s.kerberos), ar = (s) => !!s.kerberos && s.kerberos.preauthRequired === false;
@@ -1960,7 +2016,7 @@
     copy(doc.body, frag);
     return frag;
   }
-  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.smbkrb", "ref.snmpovpn", "ref.intermediates", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
   function renderReference() {
     const g = $("ref-grid");
     clear(g);
@@ -1999,8 +2055,8 @@
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
     "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
-    "krb-realm", "krb-user", "aia"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos"];
+    "check-snmp", "check-openvpn", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {
@@ -2083,6 +2139,8 @@
     if (krbRealm) body.krbRealm = krbRealm;
     if (krbUser) body.krbUser = krbUser;
     if (!$("aia").checked) body.noAia = true;
+    const comms = $("snmp-communities").value.split(",").map((x) => x.trim()).filter(Boolean);
+    if (comms.length) body.snmpCommunities = comms;
     scanBtn.disabled = true;
     say(scanStatus, "Starting…");
     scanJob.error(null);

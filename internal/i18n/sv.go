@@ -237,6 +237,23 @@ var svCatalog = map[string]string{
 	"Bundle validates only with fetched intermediates":       "Paketet valideras bara med hämtade mellancertifikat",
 	"Bundle does not validate to a system-trusted root":      "Paketet valideras inte mot en rot som systemet litar på",
 
+	// ---- SNMP / OpenVPN -----------------------------------------------------
+	"SNMP:": "SNMP:", "OpenVPN:": "OpenVPN:", "snmp": "snmp", "openvpn": "openvpn",
+	"  %s v3 %s  v1 communities: %s  v2c communities: %s\n":                                             "  %s v3 %s  v1-communities: %s  v2c-communities: %s\n",
+	"  Engine ID %s (%s, %s %s)  boots %d  uptime %s\n":                                                 "  Motor-ID %s (%s, %s %s)  omstarter %d  drifttid %s\n",
+	"  %s transport %s  answers unauthenticated reset: %s  TLS analysed: %s\n":                          "  %s transport %s  svarar på oautentiserad reset: %s  TLS analyserad: %s\n",
+	"**SNMP:** v3 %v · engine %s (%s %s %s) · v1 communities %s · v2c communities %s · sysDescr %s\n\n": "**SNMP:** v3 %v · motor %s (%s %s %s) · v1-communities %s · v2c-communities %s · sysDescr %s\n\n",
+	"**OpenVPN:** transport %s · answers unauthenticated reset %v · TLS analysed %v\n\n":                "**OpenVPN:** transport %s · svarar på oautentiserad reset %v · TLS analyserad %v\n\n",
+	"Engine ID": "Motor-ID", "Engine vendor / format": "Motorns leverantör / format", "Engine boots / uptime": "Motorns omstarter / drifttid",
+	"SNMPv1 communities": "SNMPv1-communities", "SNMPv2c communities": "SNMPv2c-communities", "Transport": "Transport",
+	"Answers unauthenticated reset": "Svarar på oautentiserad reset", "TLS analysed": "TLS analyserad",
+	"SNMPv3 not available":                                 "SNMPv3 är inte tillgängligt",
+	"SNMPv3 enabled (auth/priv algorithms not verifiable)": "SNMPv3 aktiverat (auth/priv-algoritmer kan inte verifieras)",
+	"System description disclosed":                         "Systembeskrivning avslöjas",
+	"OpenVPN control channel not HMAC-protected":           "OpenVPN:s kontrollkanal är inte HMAC-skyddad",
+	"No answer to unauthenticated OpenVPN reset":           "Inget svar på oautentiserad OpenVPN-reset",
+	"OpenVPN data-channel ciphers not visible":             "OpenVPN:s datakanalchiffer syns inte",
+
 	// ---- finding titles -------------------------------------------------
 	"SSLv2 supported": "SSLv2 stöds", "SSLv3 supported": "SSLv3 stöds", "TLS 1.0 supported": "TLS 1.0 stöds", "TLS 1.1 supported": "TLS 1.1 stöds",
 	"Neither TLS 1.2 nor TLS 1.3 supported": "Varken TLS 1.2 eller TLS 1.3 stöds", "TLS 1.3 not supported": "TLS 1.3 stöds inte",
@@ -422,4 +439,6 @@ var svPatterns = [][2]string{
 	{`DH parameters below 1024 bits \((\d+)\)`, "DH-parametrar under 1024 bitar ($1)"},
 	{`DH parameters below 2048 bits \((\d+)\)`, "DH-parametrar under 2048 bitar ($1)"},
 	{`Certificate chain (\d+):`, "Certifikatkedja $1:"},
+	{`(SNMPv1|SNMPv2c) read access with community (.+)`, "Läsåtkomst via $1 med community $2"},
+	{`SNMPv3 engine ID discloses a (\S+) address`, "SNMPv3-motor-ID avslöjar en $1-adress"},
 }

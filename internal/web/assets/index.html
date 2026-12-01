@@ -49,11 +49,13 @@
             <li><code>ns1.example.com:53</code> — DNS server checks</li>
             <li><code>smb://fileserver.example.com</code> — SMB on TCP 445</li>
             <li><code>kerberos://EXAMPLE.COM@kdc.example.com</code> — Kerberos KDC on TCP/UDP 88</li>
+            <li><code>snmp://switch.example.com</code> — SNMP on UDP 161</li>
+            <li><code>openvpn://vpn.example.com</code> (UDP 1194), <code>openvpn+tcp://vpn.example.com</code> (TCP 1194)</li>
           </ul>
 
           <label for="ports">Ports</label>
           <input id="ports" type="text" placeholder="443,22" title="Ports to probe for targets without an explicit port: a list, 'common' or 'tls'">
-          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports · 'tls' = TLS/STARTTLS/SSH ports (~45) · 'all' = every known port including UDP 500/4500, 53, 88 and 445</p>
+          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports · 'tls' = TLS/STARTTLS/SSH ports (~45) · 'all' = every known port including UDP 500/4500, 53, 88, 161, 445 and 1194</p>
 
           <div class="grid2">
             <div>
@@ -135,6 +137,8 @@
               <label class="check" for="check-mail"><input id="check-mail" type="checkbox" value="mail" checked><span>Mail policy (MTA-STS)</span></label>
               <label class="check" for="check-smb"><input id="check-smb" type="checkbox" value="smb" checked><span>SMB</span></label>
               <label class="check" for="check-kerberos"><input id="check-kerberos" type="checkbox" value="kerberos" checked><span>Kerberos</span></label>
+              <label class="check" for="check-snmp"><input id="check-snmp" type="checkbox" value="snmp" checked><span>SNMP</span></label>
+              <label class="check" for="check-openvpn"><input id="check-openvpn" type="checkbox" value="openvpn" checked><span>OpenVPN</span></label>
             </div>
             <p class="hint">Disabled services are skipped (their ports report “disabled”).</p>
           </fieldset>
@@ -164,6 +168,13 @@
               </div>
             </div>
             <p class="hint">Used for the AS-REQ probe: shows whether the principal exists, requires pre-authentication and which encryption types its keys use. No password is sent.</p>
+          </details>
+
+          <details class="adv">
+            <summary>SNMP (optional)</summary>
+            <label for="snmp-communities">SNMP communities to try</label>
+            <input id="snmp-communities" type="text" placeholder="public" title="Comma-separated SNMPv1/v2c community strings to try; blank = the scanner's default list">
+            <p class="hint">Comma separated, e.g. <code>public, private</code>. Accepted communities are reported as findings.</p>
           </details>
 
           <label class="check" for="no-cache">

@@ -540,6 +540,36 @@ type KerberosResult struct {
 	Error         string   `json:"error,omitempty"`
 }
 
+// SNMPResult describes an SNMP agent (UDP 161).
+type SNMPResult struct {
+	// SNMPv3 engine discovery (RFC 3414 §4), unauthenticated.
+	V3               bool   `json:"v3"`
+	EngineID         string `json:"engineId,omitempty"` // hex
+	EngineEnterprise string `json:"engineEnterprise,omitempty"`
+	EngineFormat     string `json:"engineFormat,omitempty"` // MAC / IPv4 / text …
+	EngineData       string `json:"engineData,omitempty"`   // decoded MAC/IP/text
+	EngineBoots      int    `json:"engineBoots,omitempty"`
+	EngineUptime     string `json:"engineUptime,omitempty"`
+	// Community strings that were accepted for read access.
+	V1Communities  []string `json:"v1Communities,omitempty"`
+	V2cCommunities []string `json:"v2cCommunities,omitempty"`
+	SysDescr       string   `json:"sysDescr,omitempty"`
+	Error          string   `json:"error,omitempty"`
+}
+
+// OpenVPNResult describes an OpenVPN server's control channel.
+type OpenVPNResult struct {
+	Transport string `json:"transport"` // udp / tcp
+	// Responded: the server answered an unauthenticated
+	// P_CONTROL_HARD_RESET_CLIENT_V2.
+	Responded bool `json:"responded"`
+	// HMACFirewall: no answer, consistent with tls-auth / tls-crypt
+	// (an HMAC-protected control channel) — or a filtered port.
+	HMACFirewall bool   `json:"hmacFirewall"`
+	TLSScanned   bool   `json:"tlsScanned"` // TLS analysis ran through the control channel
+	Error        string `json:"error,omitempty"`
+}
+
 // QuantumSummary is a plain-language post-quantum readiness verdict.
 type QuantumSummary struct {
 	// KeyExchange: does the service support a PQ/hybrid key exchange
@@ -560,13 +590,15 @@ type ServiceResult struct {
 	Protocol string `json:"protocol"` // "tls", "ssh", "closed", "unknown"
 	Error    string `json:"error,omitempty"`
 
-	TLS *TLSResult      `json:"tls,omitempty"`
-	SSH *SSHResult      `json:"ssh,omitempty"`
-	RDP *RDPResult      `json:"rdp,omitempty"`
-	IKE *IKEResult      `json:"ike,omitempty"`
-	DNS *DNSResult      `json:"dns,omitempty"`
-	SMB *SMBResult      `json:"smb,omitempty"`
-	KRB *KerberosResult `json:"kerberos,omitempty"`
+	TLS     *TLSResult      `json:"tls,omitempty"`
+	SSH     *SSHResult      `json:"ssh,omitempty"`
+	RDP     *RDPResult      `json:"rdp,omitempty"`
+	IKE     *IKEResult      `json:"ike,omitempty"`
+	DNS     *DNSResult      `json:"dns,omitempty"`
+	SMB     *SMBResult      `json:"smb,omitempty"`
+	KRB     *KerberosResult `json:"kerberos,omitempty"`
+	SNMP    *SNMPResult     `json:"snmp,omitempty"`
+	OpenVPN *OpenVPNResult  `json:"openvpn,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`

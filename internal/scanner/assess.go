@@ -15,6 +15,9 @@ func AssessTLS(s *model.ServiceResult) {
 	if s.RDP != nil {
 		f = append(f, rdpFindings(s.RDP)...)
 	}
+	if s.OpenVPN != nil {
+		f = append(f, openVPNFindings(s.OpenVPN)...)
+	}
 	add := func(sev model.Severity, cat, title, detail string) {
 		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
 	}

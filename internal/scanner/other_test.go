@@ -152,3 +152,37 @@ func TestSMBKerberosTargetsAndAssess(t *testing.T) {
 		}
 	}
 }
+
+func TestSNMPOpenVPNTargetsAndAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"snmp://sw1.example", "openvpn://vpn.example", "openvpn+tcp://vpn.example:443"}})
+	if err != nil || len(jobs) != 3 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	if jobs[0].Proto != "snmp" || jobs[0].Port != 161 || jobs[1].Proto != "openvpn" || jobs[1].Port != 1194 || jobs[2].Proto != "openvpn-tcp" || jobs[2].Port != 443 {
+		t.Fatalf("%+v", jobs)
+	}
+
+	s := model.ServiceResult{SNMP: &model.SNMPResult{V3: true, EngineFormat: "MAC", EngineEnterprise: "Cisco", EngineData: "00:11:22:33:44:55",
+		V2cCommunities: []string{"public"}, SysDescr: "Cisco IOS"}}
+	AssessSNMP(&s)
+	titles := findingTitles(s.Findings)
+	for _, want := range []string{`SNMPv2c read access with community "public"`, "engine ID discloses a MAC", "SNMPv3 enabled"} {
+		if !strings.Contains(titles, want) {
+			t.Errorf("missing %q in %s", want, titles)
+		}
+	}
+	if s.Grade == "A" || s.Grade == "A+" {
+		t.Errorf("snmp grade %s", s.Grade)
+	}
+
+	o := model.ServiceResult{OpenVPN: &model.OpenVPNResult{Transport: "udp", HMACFirewall: true}}
+	AssessOpenVPNOnly(&o)
+	if !strings.Contains(findingTitles(o.Findings), "No answer to unauthenticated") {
+		t.Error(findingTitles(o.Findings))
+	}
+	o = model.ServiceResult{OpenVPN: &model.OpenVPNResult{Transport: "udp", Responded: true}}
+	AssessOpenVPNOnly(&o)
+	if !strings.Contains(findingTitles(o.Findings), "not HMAC-protected") {
+		t.Error(findingTitles(o.Findings))
+	}
+}

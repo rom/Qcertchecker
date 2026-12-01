@@ -18,9 +18,11 @@ import (
 	"github.com/rom/qcertchecker/internal/ikescan"
 	"github.com/rom/qcertchecker/internal/krbscan"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/ovpnscan"
 	"github.com/rom/qcertchecker/internal/portspec"
 	"github.com/rom/qcertchecker/internal/rdpscan"
 	"github.com/rom/qcertchecker/internal/smbscan"
+	"github.com/rom/qcertchecker/internal/snmpscan"
 	"github.com/rom/qcertchecker/internal/sshscan"
 	"github.com/rom/qcertchecker/internal/target"
 	"github.com/rom/qcertchecker/internal/tlsscan"
@@ -58,9 +60,11 @@ type Config struct {
 	// KrbRealm / KrbUser select the realm and principal for Kerberos
 	// probes (defaults: derived from the host name; Administrator, krbtgt).
 	KrbRealm, KrbUser string
-	Timeout           time.Duration
-	Concurrency       int
-	MaxHosts          int
+	// SNMPCommunities are tried for SNMPv1/v2c read access (default "public").
+	SNMPCommunities []string
+	Timeout         time.Duration
+	Concurrency     int
+	MaxHosts        int
 	// Now overrides the clock for certificate checks (tests).
 	Now time.Time
 	// Dial overrides the network dialer (tests).
@@ -81,7 +85,7 @@ type Job struct {
 }
 
 // Checks lists the check families that can be enabled or disabled.
-var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "mail"}
+var Checks = []string{"tls", "ssh", "rdp", "ike", "dns", "smb", "kerberos", "snmp", "openvpn", "mail"}
 
 func (c Config) enabled(check string) bool {
 	for _, d := range c.Disable {
@@ -415,6 +419,10 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 			proto = "smb"
 		case j.Port == 88:
 			proto = "kerberos"
+		case j.Port == 161:
+			proto = "snmp"
+		case j.Port == 1194:
+			proto = "openvpn"
 		case starttls != "":
 			proto = "tls"
 		default:
@@ -431,6 +439,9 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		}
 	}
 	family := proto
+	if strings.HasPrefix(proto, "openvpn") {
+		family = "openvpn"
+	}
 	if starttls == "rdp" {
 		family = "rdp"
 	}
@@ -453,6 +464,21 @@ func ScanOne(ctx context.Context, cfg Config, j Job, logf func(string)) (r model
 		AssessIKE(&r)
 		log("done, grade " + r.Grade)
 		return r
+	case "snmp":
+		r.Protocol = "snmp"
+		log("SNMP probes")
+		res, err := snmpscan.Scan(ctx, dialHost, j.Port, snmpscan.Options{Timeout: cfg.Timeout, Dial: cfg.Dial, Communities: cfg.SNMPCommunities})
+		if err != nil {
+			r.Error = err.Error()
+			log("error: " + err.Error())
+			return r
+		}
+		r.SNMP = res
+		AssessSNMP(&r)
+		log("done, grade " + r.Grade)
+		return r
+	case "openvpn", "openvpn-udp", "openvpn-tcp":
+		return scanOpenVPN(ctx, cfg, j, r, dialHost, ip, proto, log)
 	case "smb":
 		r.Protocol = "smb"
 		log("SMB negotiation")
@@ -673,6 +699,14 @@ func schemeTarget(spec string) (host, realm string, port int, proto string, ok b
 		proto, port, rest = "kerberos", 88, spec[11:]
 	case strings.HasPrefix(l, "krb://"):
 		proto, port, rest = "kerberos", 88, spec[6:]
+	case strings.HasPrefix(l, "snmp://"):
+		proto, port, rest = "snmp", 161, spec[7:]
+	case strings.HasPrefix(l, "openvpn+tcp://"):
+		proto, port, rest = "openvpn-tcp", 1194, spec[14:]
+	case strings.HasPrefix(l, "openvpn+udp://"):
+		proto, port, rest = "openvpn-udp", 1194, spec[14:]
+	case strings.HasPrefix(l, "openvpn://"):
+		proto, port, rest = "openvpn", 1194, spec[10:]
 	default:
 		return "", "", 0, "", false
 	}
@@ -696,4 +730,65 @@ func realmFor(realm, host string) string {
 		return realm
 	}
 	return krbscan.DefaultRealm(host)
+}
+
+// scanOpenVPN probes the control channel and, when the server answers an
+// unauthenticated reset, runs the TLS scanner through it.
+func scanOpenVPN(ctx context.Context, cfg Config, j Job, r model.ServiceResult, dialHost, ip, proto string, log func(string)) model.ServiceResult {
+	r.Protocol = "openvpn"
+	nets := []string{"udp", "tcp"}
+	switch proto {
+	case "openvpn-tcp":
+		nets = []string{"tcp"}
+	case "openvpn-udp":
+		nets = []string{"udp"}
+	}
+	ov := &model.OpenVPNResult{Transport: nets[0]}
+	var lastErr error
+	silent := false
+	for _, n := range nets {
+		log("OpenVPN reset probe over " + strings.ToUpper(n))
+		err := ovpnscan.Probe(ctx, dialHost, j.Port, n, cfg.Timeout, cfg.Dial)
+		if err == nil {
+			ov.Transport, ov.Responded = n, true
+			break
+		}
+		if err == ovpnscan.ErrNoReset {
+			silent = true
+		} else {
+			lastErr = err
+		}
+	}
+	r.OpenVPN = ov
+	if !ov.Responded {
+		// A silent reset (UDP, or a TCP port that accepted the connection) is
+		// what tls-auth/tls-crypt looks like from outside.
+		ov.HMACFirewall = silent
+		if !silent && lastErr != nil {
+			r.Error = lastErr.Error()
+			return r
+		}
+		AssessOpenVPNOnly(&r)
+		return r
+	}
+	if !cfg.enabled("tls") {
+		AssessOpenVPNOnly(&r)
+		return r
+	}
+	log("TLS scan through the OpenVPN control channel (" + ov.Transport + ")")
+	sc := tlsscan.New(j.Host, ip, j.Port, tlsscan.Options{SNI: cfg.SNI, Timeout: cfg.Timeout, Quick: cfg.Quick, Safe: cfg.Safe,
+		ExpiryWarnDays: cfg.ExpiryWarnDays, ExpiryCritDays: cfg.ExpiryCritDays, FetchAIA: !cfg.NoAIA, Now: cfg.Now, Log: log,
+		NoHTTP: true, Dial: ovpnscan.Dialer(dialHost, j.Port, ov.Transport, cfg.Timeout, cfg.Dial)})
+	res, err := sc.Scan(ctx)
+	if err != nil && (res == nil || len(res.Chains) == 0) {
+		ov.Error = "TLS through control channel: " + err.Error()
+		AssessOpenVPNOnly(&r)
+		return r
+	}
+	ov.TLSScanned = true
+	tlsscan.SortSuites(res.CipherSuites)
+	r.TLS = res
+	AssessTLS(&r)
+	log("done, grade " + r.Grade)
+	return r
 }

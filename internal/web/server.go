@@ -195,24 +195,25 @@ func (s *Server) find(id string) *job {
 }
 
 type scanRequest struct {
-	Targets        string   `json:"targets"`
-	Ports          string   `json:"ports"`
-	Protocol       string   `json:"protocol"`
-	StartTLS       string   `json:"starttls"`
-	SNI            string   `json:"sni"`
-	Mode           string   `json:"mode"`
-	TimeoutSec     int      `json:"timeoutSec"`
-	Concurrency    int      `json:"concurrency"`
-	ExpiryWarnDays int      `json:"expiryWarnDays"`
-	ExpiryCritDays int      `json:"expiryCritDays"`
-	Safe           bool     `json:"safe"`
-	NoCache        bool     `json:"noCache"`
-	Disable        []string `json:"disable"`
-	Resolver       string   `json:"resolver"`
-	Lang           string   `json:"lang"`
-	KrbRealm       string   `json:"krbRealm"`
-	KrbUser        string   `json:"krbUser"`
-	NoAIA          bool     `json:"noAia"`
+	Targets         string   `json:"targets"`
+	Ports           string   `json:"ports"`
+	Protocol        string   `json:"protocol"`
+	StartTLS        string   `json:"starttls"`
+	SNI             string   `json:"sni"`
+	Mode            string   `json:"mode"`
+	TimeoutSec      int      `json:"timeoutSec"`
+	Concurrency     int      `json:"concurrency"`
+	ExpiryWarnDays  int      `json:"expiryWarnDays"`
+	ExpiryCritDays  int      `json:"expiryCritDays"`
+	Safe            bool     `json:"safe"`
+	NoCache         bool     `json:"noCache"`
+	Disable         []string `json:"disable"`
+	Resolver        string   `json:"resolver"`
+	Lang            string   `json:"lang"`
+	KrbRealm        string   `json:"krbRealm"`
+	KrbUser         string   `json:"krbUser"`
+	NoAIA           bool     `json:"noAia"`
+	SNMPCommunities []string `json:"snmpCommunities"`
 }
 
 // MaxConcurrency caps the parallel workers a GUI user may request.
@@ -265,6 +266,13 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		cfg.KrbUser = strings.TrimSpace(req.KrbUser)
 	}
 	cfg.NoAIA = cfg.NoAIA || req.NoAIA
+	if len(req.SNMPCommunities) > 0 {
+		if len(req.SNMPCommunities) > 20 {
+			errJSON(w, http.StatusBadRequest, "at most 20 SNMP communities")
+			return
+		}
+		cfg.SNMPCommunities = req.SNMPCommunities
+	}
 	if req.Resolver != "" {
 		cfg.Resolver = strings.TrimSpace(req.Resolver)
 	}

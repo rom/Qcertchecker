@@ -406,6 +406,12 @@ func textService(t *tw, s model.ServiceResult) {
 	if s.KRB != nil {
 		textKRB(t, s.KRB)
 	}
+	if s.SNMP != nil {
+		textSNMP(t, s.SNMP)
+	}
+	if s.OpenVPN != nil {
+		textOVPN(t, s.OpenVPN)
+	}
 	if len(s.Findings) > 0 {
 		t.f(t.l("  %s\n"), t.c(cBold, t.l("Findings")))
 		for _, f := range s.Findings {
@@ -821,4 +827,30 @@ func textKRB(t *tw, r *model.KerberosResult) {
 		}
 		t.f("      %-30s %-11s %s\n", e.Name, t.c(strengthColor(e.Strength), t.l(e.Strength)), t.c(cDim, e.Note))
 	}
+}
+
+func textSNMP(t *tw, r *model.SNMPResult) {
+	t.f(t.l("  %s v3 %s  v1 communities: %s  v2c communities: %s\n"), t.c(cBold, t.l("SNMP:")), t.on(r.V3),
+		dash(strings.Join(r.V1Communities, ", ")), dash(strings.Join(r.V2cCommunities, ", ")))
+	if r.EngineID != "" {
+		t.f(t.l("  Engine ID %s (%s, %s %s)  boots %d  uptime %s\n"), r.EngineID, r.EngineEnterprise, r.EngineFormat, r.EngineData, r.EngineBoots, r.EngineUptime)
+	}
+	if r.SysDescr != "" {
+		t.f("  %-24s %s\n", t.l("sysDescr")+":", r.SysDescr)
+	}
+}
+
+func textOVPN(t *tw, r *model.OpenVPNResult) {
+	t.f(t.l("  %s transport %s  answers unauthenticated reset: %s  TLS analysed: %s\n"), t.c(cBold, t.l("OpenVPN:")),
+		strings.ToUpper(r.Transport), t.on(r.Responded), t.on(r.TLSScanned))
+	if r.Error != "" {
+		t.f("  %s\n", t.c(cDim, r.Error))
+	}
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
 }

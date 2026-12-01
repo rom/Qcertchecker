@@ -132,6 +132,17 @@ documents.
 - RFC 6649 (deprecating DES), RFC 8429 (deprecating 3DES and RC4).
 - AS-REP roasting and Kerberoasting: the published attack techniques (e.g. Impacket GetNPUsers / GetUserSPNs).
 
+## SNMP
+
+- RFC 3411 (SNMP architecture; SnmpEngineID format), RFC 3412 (message processing), RFC 3414 (USM; §4 discovery), RFC 3416 (protocol operations).
+- RFC 3826 (AES for USM), RFC 7860 (HMAC-SHA-2 for USM); RFC 1157 (SNMPv1), RFC 1901 (SNMPv2c community-based).
+- IANA Private Enterprise Numbers (engine ID vendor field).
+
+## OpenVPN
+
+- OpenVPN wire protocol (`ssl_pkt.h`, `reliable.c` in the OpenVPN source; "OpenVPN protocol" draft documentation): opcodes, session IDs, packet IDs and ACKs.
+- OpenVPN reference manual: `--tls-auth`, `--tls-crypt`, `--tls-crypt-v2`, `--data-ciphers` (BF-CBC removed from the defaults in OpenVPN 2.5).
+
 ## Certificate chains
 
 - RFC 5280 §4.2.1.9 (basicConstraints, pathLen), §4.2.1.3 (keyUsage), §4.2.2.1 (AIA caIssuers), §6 (path validation).

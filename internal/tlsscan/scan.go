@@ -43,6 +43,9 @@ type Options struct {
 	// When false, the probe still runs if the server negotiates an HTTP
 	// ALPN protocol.
 	ProbeHTTP bool
+	// NoHTTP disables the HTTP probe entirely (e.g. TLS tunnelled through
+	// OpenVPN's control channel).
+	NoHTTP bool
 	// ExpiryWarnDays / ExpiryCritDays are the soft and hard certificate
 	// expiry limits (see certinfo.Options).
 	ExpiryWarnDays, ExpiryCritDays int
@@ -333,7 +336,7 @@ func (s *Scanner) Scan(ctx context.Context) (*model.TLSResult, error) {
 		res.Vulnerabilities = s.activeVulnerabilities(ctx, supported, !s.opts.Safe)
 	}
 	// 9. HTTP security headers.
-	if (s.opts.ProbeHTTP || len(res.ALPN) > 0) && s.opts.StartTLS == "" {
+	if (s.opts.ProbeHTTP || len(res.ALPN) > 0) && s.opts.StartTLS == "" && !s.opts.NoHTTP {
 		res.HTTP = s.probeHTTP(ctx)
 	}
 	return res, nil

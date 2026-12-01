@@ -379,3 +379,65 @@ func AssessKerberos(s *model.ServiceResult) {
 	s.Quantum = &model.QuantumSummary{Verdict: "Kerberos uses symmetric keys derived from passwords; AES-256 is considered quantum-resistant, but PKINIT (smart-card logon) relies on classical RSA/DH."}
 	finishGraded(s, f, nil, nil)
 }
+
+// AssessSNMP rates an SNMP agent.
+func AssessSNMP(s *model.ServiceResult) {
+	r := s.SNMP
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "snmp", Title: title, Detail: detail})
+	}
+	for _, v := range []struct {
+		name string
+		list []string
+	}{{"SNMPv1", r.V1Communities}, {"SNMPv2c", r.V2cCommunities}} {
+		if len(v.list) == 0 {
+			continue
+		}
+		detail := "Community string(s) " + strings.Join(quote(v.list), ", ") + " grant read access; communities travel in clear text and the MIB exposes configuration, interfaces and routing details. Disable " + v.name + " or restrict it by ACL, and use SNMPv3 with authPriv."
+		add(model.SevHigh, v.name+" read access with community "+strings.Join(quote(v.list), ", "), detail)
+	}
+	if !r.V3 && (len(r.V1Communities) > 0 || len(r.V2cCommunities) > 0) {
+		add(model.SevMedium, "SNMPv3 not available", "Only community-based SNMP answered; SNMPv3 (USM) adds authentication and encryption.")
+	}
+	if r.V3 {
+		add(model.SevInfo, "SNMPv3 enabled (auth/priv algorithms not verifiable)", "Unauthenticated discovery cannot reveal whether users are configured with MD5/SHA-1 and DES (weak) or SHA-2 (RFC 7860) and AES (RFC 3826). Check the agent configuration.")
+		if r.EngineFormat == "MAC" || r.EngineFormat == "IPv4" || r.EngineFormat == "IPv6" {
+			add(model.SevInfo, "SNMPv3 engine ID discloses a "+r.EngineFormat+" address", r.EngineEnterprise+" engine, "+r.EngineData+".")
+		}
+	}
+	if r.SysDescr != "" {
+		add(model.SevInfo, "System description disclosed", r.SysDescr)
+	}
+	s.Quantum = &model.QuantumSummary{Verdict: "SNMPv3 uses symmetric (pre-shared) keys; with AES and SHA-2 it is not exposed to Shor's algorithm. Community strings offer no cryptographic protection."}
+	finishGraded(s, f, nil, nil)
+}
+
+func quote(l []string) []string {
+	out := make([]string, len(l))
+	for i, x := range l {
+		out[i] = "\"" + x + "\""
+	}
+	return out
+}
+
+func openVPNFindings(r *model.OpenVPNResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "openvpn", Title: title, Detail: detail})
+	}
+	switch {
+	case r.Responded:
+		add(model.SevMedium, "OpenVPN control channel not HMAC-protected", "The server answered an unauthenticated reset over "+strings.ToUpper(r.Transport)+", so anyone can reach its TLS stack and probe it. Enable tls-crypt (or tls-crypt-v2 / tls-auth) so packets without the shared HMAC key are dropped — this mitigates DoS, scanning and TLS-implementation attacks.")
+	case r.HMACFirewall:
+		add(model.SevOK, "No answer to unauthenticated OpenVPN reset", "Consistent with tls-auth / tls-crypt protecting the control channel (or a filtered port); its TLS cannot be analysed without the key.")
+	}
+	add(model.SevInfo, "OpenVPN data-channel ciphers not visible", "data-ciphers are negotiated after authentication; make sure they are AES-256-GCM / CHACHA20-POLY1305 and that BF-CBC and other 64-bit ciphers are not allowed.")
+	return f
+}
+
+// AssessOpenVPNOnly grades an OpenVPN server whose TLS could not be scanned.
+func AssessOpenVPNOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "OpenVPN negotiates keys with classical TLS (EC)DHE; there is no post-quantum key exchange today (tls-crypt's pre-shared key adds a symmetric layer)."}
+	finishGraded(s, openVPNFindings(s.OpenVPN), nil, nil)
+}

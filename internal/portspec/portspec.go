@@ -25,6 +25,7 @@ var Service = map[int]string{
 	110:   "pop3 (STARTTLS)",
 	119:   "nntp (STARTTLS)",
 	143:   "imap (STARTTLS)",
+	161:   "snmp (UDP)",
 	389:   "ldap (STARTTLS)",
 	443:   "https",
 	445:   "smb",
@@ -40,6 +41,7 @@ var Service = map[int]string{
 	993:   "imaps",
 	994:   "ircs",
 	995:   "pop3s",
+	1194:  "openvpn",
 	1443:  "https-alt",
 	2083:  "cpanel-https",
 	2087:  "whm-https",
@@ -77,7 +79,7 @@ var CommonPorts = []int{21, 22, 25, 110, 143, 389, 443, 465, 587, 636, 853, 990,
 	1443, 2222, 3306, 3389, 5222, 5432, 5671, 5986, 6443, 8443, 8883, 9443}
 
 // UDP-only (or DNS) service ports that are not TLS/SSH.
-var nonTLS = map[int]bool{53: true, 88: true, 445: true, 500: true, 4500: true}
+var nonTLS = map[int]bool{53: true, 88: true, 161: true, 445: true, 500: true, 1194: true, 4500: true}
 
 // TLSPorts returns every TLS, STARTTLS and SSH port ("tls" keyword).
 func TLSPorts() []int {
@@ -91,8 +93,8 @@ func TLSPorts() []int {
 	return out
 }
 
-// AllPorts returns every named port, including DNS (53), Kerberos (88), SMB
-// (445) and IKE (UDP 500, 4500) ("all" keyword).
+// AllPorts returns every named port, including DNS (53), Kerberos (88), SNMP
+// (UDP 161), SMB (445), IKE (UDP 500, 4500) and OpenVPN (1194) ("all").
 func AllPorts() []int {
 	out := make([]int, 0, len(Service))
 	for p := range Service {
