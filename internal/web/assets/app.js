@@ -1433,12 +1433,14 @@
         ],
         row: (r) => {
           const data = String(r.data || "");
+          // data-label feeds the stacked (card) layout on narrow screens
+          const tdl = (label, content, cls, title) => el("td", { class: cls || null, title: title || null, attrs: { "data-label": label } }, content);
           return el("tr", { class: r.matches ? null : "row-bad" },
-            td(r.usage + (TLSA_USAGE[r.usage] ? " " + TLSA_USAGE[r.usage] : ""), "nowrap"),
-            td(r.selector + (TLSA_SEL[r.selector] ? " " + _t(TLSA_SEL[r.selector]) : ""), "nowrap"),
-            td(r.matchingType + (TLSA_MATCH[r.matchingType] ? " " + _t(TLSA_MATCH[r.matchingType]) : ""), "nowrap"),
-            td(data.length > 24 ? data.slice(0, 24) + "…" : data, "mono", data),
-            td(el("span", { class: "vstat " + (r.matches ? "vs-ok" : "vs-bad"), text: r.matches ? _t("matches") : _t("no match") }), "nowrap"));
+            tdl(_t("Usage"), r.usage + (TLSA_USAGE[r.usage] ? " " + TLSA_USAGE[r.usage] : ""), "nowrap"),
+            tdl(_t("Selector"), r.selector + (TLSA_SEL[r.selector] ? " " + _t(TLSA_SEL[r.selector]) : ""), "nowrap"),
+            tdl(_t("Matching type"), r.matchingType + (TLSA_MATCH[r.matchingType] ? " " + _t(TLSA_MATCH[r.matchingType]) : ""), "nowrap"),
+            tdl(_t("Data"), data.length > 24 ? data.slice(0, 24) + "…" : data, "mono", data),
+            tdl(_t("Matches"), el("span", { class: "vstat " + (r.matches ? "vs-ok" : "vs-bad"), text: r.matches ? _t("matches") : _t("no match") }), "nowrap"));
         },
       }));
     }
