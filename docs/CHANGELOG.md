@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **SQL Server checks** (TCP 1433, `mssql://`): PRELOGIN version and
+  encryption mode; TLS analysed inside TDS packets; TDS 8.0 strict probe;
+  flags unforced encryption, end-of-life versions and the fallback
+  certificate.
+- **RadSec checks** (TCP 2083, `radsec://`): client-certificate
+  requirement with accepted CAs, RADIUS/1.1 (ALPN) support, TLS ≥ 1.2.
 - **VNC checks** (TCP 5900–5903, `vnc://`): RFB version, security types
   and VeNCrypt subtypes, rated from no authentication to
   certificate-authenticated TLS. Never authenticates.

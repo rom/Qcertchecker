@@ -44,6 +44,8 @@ func sample() *model.ScanResult {
 			{Host: "time.example.com", Port: 4460, Protocol: "nts", NTS: &model.NTSResult{NextProtocols: []string{"NTPv4"}, AEAD: "AEAD_AES_SIV_CMAC_256", Cookies: 8, CookieSize: 100}},
 			{Host: "vnc.example.com", Port: 5900, Protocol: "vnc", VNC: &model.VNCResult{Version: "3.8", Security: []model.VNCSecurity{{ID: 1, Name: "None", Rating: "no authentication"}}}},
 			{Host: "dc1.example.com", Port: 389, Protocol: "ldap", LDAP: &model.LDAPResult{RootDSE: true, Vendor: "Microsoft Active Directory", Versions: []string{"LDAPv3"}, DomainLevel: "Windows Server 2016"}},
+			{Host: "sql.example.com", Port: 1433, Protocol: "mssql", MSSQL: &model.MSSQLResult{Product: "SQL Server 2022", Version: "16.0.1000", Encryption: "required (ENCRYPT_REQ)", EncryptionCode: 3, TDS8: true}},
+			{Host: "radius.example.com", Port: 2083, Protocol: "radsec", RadSec: &model.RadSecResult{ClientCertRequested: true, AcceptableCAs: []string{"CN=RADIUS CA"}}},
 			{Host: "bmc.example.com", Port: 623, Protocol: "ipmi", IPMI: &model.IPMIResult{IPMI20: true, AuthTypes: []string{"MD5"}, AnonymousLogin: true, Vendor: "Supermicro"}},
 		},
 		Files: []model.FileResult{{Name: "a.pem", Size: 10, Format: "PEM", Items: []model.CertInfo{cert}, Errors: []string{"bad block"}}},
@@ -64,7 +66,7 @@ func TestAllFormats(t *testing.T) {
 		switch f {
 		case "json":
 			var back model.ScanResult
-			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 15 {
+			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 17 {
 				t.Fatalf("json roundtrip: %v", err)
 			}
 		case "html":
@@ -74,7 +76,8 @@ func TestAllFormats(t *testing.T) {
 			if !strings.Contains(out, "X25519MLKEM768") || !strings.Contains(out, "mlkem768x25519-sha256") || !strings.Contains(out, "DNSSEC: example.com") || !strings.Contains(out, "NAT-T") || !strings.Contains(out, "RDP security negotiation") ||
 				!strings.Contains(out, "&lt;public&gt;") || !strings.Contains(out, "<h3>OpenVPN</h3>") || !strings.Contains(out, "AAAA&#43;bbb=") || !strings.Contains(out, "max_idle_timeout") ||
 				!strings.Contains(out, "<h3>NTS-KE</h3>") || !strings.Contains(out, "Supermicro") ||
-				!strings.Contains(out, "<h3>VNC</h3>") || !strings.Contains(out, "Microsoft Active Directory") {
+				!strings.Contains(out, "<h3>VNC</h3>") || !strings.Contains(out, "Microsoft Active Directory") ||
+				!strings.Contains(out, "SQL Server 2022") || !strings.Contains(out, "CN=RADIUS CA") {
 				t.Fatal("html missing content")
 			}
 		case "pdf":

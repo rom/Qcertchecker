@@ -606,6 +606,8 @@ type ServiceResult struct {
 	IPMI      *IPMIResult      `json:"ipmi,omitempty"`
 	VNC       *VNCResult       `json:"vnc,omitempty"`
 	LDAP      *LDAPResult      `json:"ldap,omitempty"`
+	MSSQL     *MSSQLResult     `json:"mssql,omitempty"`
+	RadSec    *RadSecResult    `json:"radsec,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`
@@ -912,4 +914,26 @@ type LDAPResult struct {
 	DNSHostName     string   `json:"dnsHostName,omitempty"`
 	AnonymousBind   string   `json:"anonymousBind,omitempty"` // "accepted" or the result code
 	Error           string   `json:"error,omitempty"`
+}
+
+// MSSQLResult is SQL Server's PRELOGIN answer (TLS details are in TLS).
+type MSSQLResult struct {
+	Version        string `json:"version,omitempty"`
+	Product        string `json:"product,omitempty"`
+	Major          int    `json:"major,omitempty"`
+	Encryption     string `json:"encryption,omitempty"`
+	EncryptionCode int    `json:"encryptionCode"`
+	MARS           bool   `json:"mars,omitempty"`
+	TDS8           bool   `json:"tds8,omitempty"`       // TLS-first TDS 8.0 (strict) accepted
+	StrictOnly     bool   `json:"strictOnly,omitempty"` // no clear-text PRELOGIN: strict encryption enforced
+	TLSScanned     bool   `json:"tlsScanned,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// RadSecResult is a RADIUS/TLS (RFC 6614) check; TLS details are in TLS.
+type RadSecResult struct {
+	ClientCertRequested bool     `json:"clientCertRequested"`
+	AcceptableCAs       []string `json:"acceptableCas,omitempty"`
+	RADIUS11            bool     `json:"radius11,omitempty"` // ALPN radius/1.1 (RFC 9765)
+	Error               string   `json:"error,omitempty"`
 }

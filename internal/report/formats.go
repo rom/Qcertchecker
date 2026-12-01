@@ -252,6 +252,12 @@ func writeMarkdown(w io.Writer, r *model.ScanResult, lang string) error {
 		if d := s.LDAP; d != nil {
 			fmt.Fprintf(&b, l("**LDAP:** %s · versions %s · StartTLS %v · SASL %s · anonymous bind %s · domain level %s\n\n"), d.Vendor, strings.Join(d.Versions, ", "), d.StartTLS, strings.Join(d.SASLMechanisms, ", "), d.AnonymousBind, d.DomainLevel)
 		}
+		if m := s.MSSQL; m != nil {
+			fmt.Fprintf(&b, l("**SQL Server:** %s %s · encryption %s · TDS 8.0 %v · strict only %v\n\n"), m.Product, m.Version, l(m.Encryption), m.TDS8, m.StrictOnly)
+		}
+		if rs := s.RadSec; rs != nil {
+			fmt.Fprintf(&b, l("**RadSec:** client certificate required %v · RADIUS/1.1 %v · accepted CAs %s\n\n"), rs.ClientCertRequested, rs.RADIUS11, strings.Join(rs.AcceptableCAs, "; "))
+		}
 		if k := s.KRB; k != nil {
 			fmt.Fprintf(&b, l("**Kerberos:** realm %s · principal %s (%s) · clock skew %s\n\n| Etype | Supported | Strength |\n|---|---|---|\n"), k.Realm, k.Principal, k.PrincipalStatus, k.ClockSkew)
 			for _, e := range k.Etypes {

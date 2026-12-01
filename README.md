@@ -195,6 +195,20 @@ Switch these off with `--disable vnc,ldap`.
   - It reminds you to verify LDAP signing and channel binding, which
     can't be tested without credentials.
 
+### SQL Server and RadSec
+Switch these off with `--disable mssql,radsec`.
+- **SQL Server** (TCP 1433, or `mssql://host`):
+  - PRELOGIN reveals the version and whether encryption is not supported,
+    login-only or forced.
+  - TLS is analysed through the TDS packets it travels in, and TDS 8.0
+    *strict* (TLS-first) support is tested.
+  - Flags unforced encryption, end-of-life versions and the auto-generated
+    fallback certificate.
+- **RadSec** (RADIUS over TLS, TCP 2083, or `radsec://host`):
+  - Full TLS analysis.
+  - Checks that a client certificate is required (and lists the accepted
+    CAs) and whether RADIUS/1.1 (RFC 9765) is supported.
+
 ### Intermediate certificates
 Served chains and uploaded bundles are both analysed:
 - **Missing intermediates** are detected and, like browsers do, fetched
@@ -370,6 +384,9 @@ qcertchecker --wg-config test-peer.conf wireguard://vpn.example.com
 qcertchecker vnc://desk01.example
 qcertchecker -p 389,636,3268 dc1.corp.example
 
+# SQL Server and a RADIUS/TLS server
+qcertchecker mssql://db01.corp.example radsec://radius.example.org
+
 # Time server (NTS) and a server's BMC
 qcertchecker nts://time.cloudflare.com ipmi://bmc01.mgmt.example
 
@@ -447,6 +464,8 @@ internal/ntsscan      NTS-KE (RFC 8915) request/response over TLS 1.3
 internal/ipmiscan     IPMI Get Channel Authentication Capabilities (RMCP, UDP 623)
 internal/vncscan      VNC (RFB) version and security types, VeNCrypt subtypes
 internal/ldapscan     LDAP root DSE and anonymous bind (minimal BER client)
+internal/mssqlscan    SQL Server PRELOGIN, TLS wrapped in TDS packets, TDS 8.0 probe
+internal/radsecscan   RadSec client-certificate requirement and RADIUS/1.1 (ALPN)
 internal/xcrypto      BLAKE2s, HMAC-BLAKE2s, ChaCha20-Poly1305 (not in the Go standard library)
 internal/chaincheck   chain analysis: missing intermediates (AIA), intermediate problems
 internal/i18n         translation catalogs (English, Swedish)

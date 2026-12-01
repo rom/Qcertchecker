@@ -339,6 +339,32 @@ var svCatalog = map[string]string{
 	"Verify LDAP signing and channel binding are enforced (Active Directory)": "Kontrollera att LDAP-signering och kanalbindning krävs (Active Directory)",
 	"Directory details readable anonymously (root DSE)":                       "Kataloginformation kan läsas anonymt (root DSE)",
 
+	// ---- MSSQL / RadSec ----------------------------------------------------
+	"SQL Server:": "SQL Server:", "RadSec:": "RadSec:", "mssql": "mssql", "radsec": "radsec",
+	"  %s %s %s  encryption: %s  TDS 8.0: %s  strict only: %s\n":                       "  %s %s %s  kryptering: %s  TDS 8.0: %s  endast strikt: %s\n",
+	"  %s client certificate required: %s  RADIUS/1.1: %s\n":                           "  %s klientcertifikat krävs: %s  RADIUS/1.1: %s\n",
+	"  Accepted client CAs: %s\n":                                                      "  Accepterade klient-CA: %s\n",
+	"**SQL Server:** %s %s · encryption %s · TDS 8.0 %v · strict only %v\n\n":          "**SQL Server:** %s %s · kryptering %s · TDS 8.0 %v · endast strikt %v\n\n",
+	"**RadSec:** client certificate required %v · RADIUS/1.1 %v · accepted CAs %s\n\n": "**RadSec:** klientcertifikat krävs %v · RADIUS/1.1 %v · accepterade CA %s\n\n",
+	"login only (ENCRYPT_OFF)":                                                         "bara inloggningen (ENCRYPT_OFF)", "on (ENCRYPT_ON)": "på (ENCRYPT_ON)",
+	"not supported (ENCRYPT_NOT_SUP)": "stöds inte (ENCRYPT_NOT_SUP)", "required (ENCRYPT_REQ)": "krävs (ENCRYPT_REQ)",
+	"strict (TDS 8.0) only": "endast strikt (TDS 8.0)", "Product": "Produkt", "Client certificate required": "Klientcertifikat krävs",
+	"Accepted client CAs":                                     "Accepterade klient-CA",
+	"SQL Server enforces strict (TDS 8.0) encryption":         "SQL Server kräver strikt kryptering (TDS 8.0)",
+	"SQL Server does not support encryption":                  "SQL Server stöder inte kryptering",
+	"SQL Server does not force encryption":                    "SQL Server tvingar inte fram kryptering",
+	"SQL Server forces encryption":                            "SQL Server tvingar fram kryptering",
+	"TDS 8.0 strict encryption available":                     "Strikt kryptering med TDS 8.0 finns",
+	"TDS 8.0 strict encryption not available":                 "Strikt kryptering med TDS 8.0 finns inte",
+	"End-of-life SQL Server version":                          "SQL Server-version utan support",
+	"SQL Server 2017 nearing end of support":                  "SQL Server 2017 närmar sig slutet av supporten",
+	"SQL Server uses its auto-generated fallback certificate": "SQL Server använder sitt automatiskt skapade reservcertifikat",
+	"RadSec requires a client certificate":                    "RadSec kräver klientcertifikat",
+	"RadSec does not request a client certificate":            "RadSec begär inget klientcertifikat",
+	"RADIUS/1.1 supported":                                    "RADIUS/1.1 stöds",
+	"RADIUS/1.1 not supported":                                "RADIUS/1.1 stöds inte",
+	"RadSec probe incomplete":                                 "RadSec-kontrollen är ofullständig",
+
 	// ---- finding titles -------------------------------------------------
 	"SSLv2 supported": "SSLv2 stöds", "SSLv3 supported": "SSLv3 stöds", "TLS 1.0 supported": "TLS 1.0 stöds", "TLS 1.1 supported": "TLS 1.1 stöds",
 	"Neither TLS 1.2 nor TLS 1.3 supported": "Varken TLS 1.2 eller TLS 1.3 stöds", "TLS 1.3 not supported": "TLS 1.3 stöds inte",
@@ -535,4 +561,5 @@ var svPatterns = [][2]string{
 	{`SASL (\S+) offered`, "SASL $1 erbjuds"},
 	{`Active Directory domain functional level (.+)`, "Active Directory-domänens funktionsnivå $1"},
 	{`Active Directory forest functional level (.+)`, "Active Directory-skogens funktionsnivå $1"},
+	{`RadSec accepts (.+)`, "RadSec accepterar $1"},
 }

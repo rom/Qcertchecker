@@ -430,6 +430,12 @@ func textService(t *tw, s model.ServiceResult) {
 	if s.LDAP != nil {
 		textLDAP(t, s.LDAP)
 	}
+	if s.MSSQL != nil {
+		textMSSQL(t, s.MSSQL)
+	}
+	if s.RadSec != nil {
+		textRadSec(t, s.RadSec)
+	}
 	if len(s.Findings) > 0 {
 		t.f(t.l("  %s\n"), t.c(cBold, t.l("Findings")))
 		for _, f := range s.Findings {
@@ -952,4 +958,18 @@ func textLDAP(t *tw, r *model.LDAPResult) {
 	kv("Domain level", r.DomainLevel)
 	kv("Forest level", r.ForestLevel)
 	kv("DC level", r.DCLevel)
+}
+
+func textMSSQL(t *tw, r *model.MSSQLResult) {
+	t.f(t.l("  %s %s %s  encryption: %s  TDS 8.0: %s  strict only: %s\n"), t.c(cBold, t.l("SQL Server:")), dash(r.Product), r.Version, dash(t.l(r.Encryption)), t.on(r.TDS8), t.on(r.StrictOnly))
+	if r.Error != "" {
+		t.f("  %s\n", t.c(cDim, r.Error))
+	}
+}
+
+func textRadSec(t *tw, r *model.RadSecResult) {
+	t.f(t.l("  %s client certificate required: %s  RADIUS/1.1: %s\n"), t.c(cBold, t.l("RadSec:")), t.on(r.ClientCertRequested), t.on(r.RADIUS11))
+	if len(r.AcceptableCAs) > 0 {
+		t.f(t.l("  Accepted client CAs: %s\n"), strings.Join(r.AcceptableCAs, "; "))
+	}
 }

@@ -304,3 +304,28 @@ func TestVNCLDAPAssess(t *testing.T) {
 		t.Error(findingTitles(ok))
 	}
 }
+
+func TestMSSQLRadSecAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"mssql://db.example", "sqlserver://db2.example:14330", "db3.example:1433", "radsec://radius.example"}})
+	if err != nil || len(jobs) != 4 || jobs[0].Proto != "mssql" || jobs[1].Port != 14330 || jobs[3].Proto != "radsec" || jobs[3].Port != 2083 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	m := model.ServiceResult{MSSQL: &model.MSSQLResult{Product: "SQL Server 2014", Version: "12.0.6024", Major: 12, EncryptionCode: 0}}
+	AssessMSSQLOnly(&m)
+	titles := findingTitles(m.Findings)
+	for _, w := range []string{"does not force encryption", "End-of-life SQL Server"} {
+		if !strings.Contains(titles, w) {
+			t.Errorf("missing %q in %s", w, titles)
+		}
+	}
+	tr := &model.TLSResult{Chains: [][]model.CertInfo{{{Subject: "CN=SSL_Self_Signed_Fallback"}}}}
+	if !strings.Contains(findingTitles(mssqlFindings(&model.MSSQLResult{EncryptionCode: 3, Major: 16, TDS8: true}, tr)), "fallback certificate") {
+		t.Error("fallback cert not flagged")
+	}
+	rs := model.ServiceResult{RadSec: &model.RadSecResult{}}
+	AssessRadSecOnly(&rs)
+	titles = findingTitles(rs.Findings)
+	if !strings.Contains(titles, "does not request a client certificate") || !strings.Contains(titles, "RADIUS/1.1 not supported") {
+		t.Error(titles)
+	}
+}

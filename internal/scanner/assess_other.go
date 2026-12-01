@@ -10,6 +10,7 @@ import (
 	"github.com/rom/qcertchecker/internal/certinfo"
 	"github.com/rom/qcertchecker/internal/ldapscan"
 	"github.com/rom/qcertchecker/internal/model"
+	"github.com/rom/qcertchecker/internal/mssqlscan"
 	"github.com/rom/qcertchecker/internal/vncscan"
 )
 
@@ -701,4 +702,85 @@ func ldapFindings(r *model.LDAPResult, tlsOK bool) []model.Finding {
 func AssessLDAPOnly(s *model.ServiceResult) {
 	s.Quantum = &model.QuantumSummary{Verdict: "Without TLS, LDAP traffic has no cryptographic protection at all."}
 	finishGraded(s, ldapFindings(s.LDAP, false), nil, nil)
+}
+
+func mssqlFindings(r *model.MSSQLResult, t *model.TLSResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "mssql", Title: title, Detail: detail})
+	}
+	switch {
+	case r.StrictOnly:
+		add(model.SevOK, "SQL Server enforces strict (TDS 8.0) encryption", "Connections start with TLS, like HTTPS; the PRELOGIN and login are never sent in clear text.")
+	case r.EncryptionCode == mssqlscan.EncryptNotSup:
+		add(model.SevCritical, "SQL Server does not support encryption", "Logins (passwords) and all data travel in clear text. Install a certificate and enable encryption.")
+	case r.EncryptionCode == mssqlscan.EncryptOff:
+		add(model.SevHigh, "SQL Server does not force encryption", "Unless a client asks for encryption, only the login packet is encrypted and all query data travels in clear text. Set 'Force Encryption' (or Force Strict Encryption on SQL Server 2022+).")
+	case r.EncryptionCode == mssqlscan.EncryptReq:
+		add(model.SevOK, "SQL Server forces encryption", "Every connection is encrypted (ENCRYPT_REQ).")
+	}
+	if !r.StrictOnly && r.TDS8 {
+		add(model.SevInfo, "TDS 8.0 strict encryption available", "Clients can use Encrypt=Strict; enable 'Force Strict Encryption' once all clients support it.")
+	} else if !r.TDS8 && r.Major >= 16 {
+		add(model.SevLow, "TDS 8.0 strict encryption not available", "SQL Server 2022+ supports TLS-first connections (Encrypt=Strict), which also allow TLS 1.3.")
+	}
+	switch {
+	case r.Major > 0 && r.Major <= 13:
+		add(model.SevHigh, "End-of-life SQL Server version", r.Product+" ("+r.Version+") no longer receives security updates.")
+	case r.Major == 14:
+		add(model.SevLow, "SQL Server 2017 nearing end of support", "Extended support ends in October 2027.")
+	}
+	if t != nil {
+		for _, ch := range t.Chains {
+			if len(ch) > 0 && strings.Contains(ch[0].Subject, "SSL_Self_Signed_Fallback") {
+				add(model.SevHigh, "SQL Server uses its auto-generated fallback certificate", "No certificate is configured, so SQL Server made a self-signed one at start-up. Clients cannot authenticate the server (TrustServerCertificate=true is then common), enabling man-in-the-middle attacks.")
+				break
+			}
+		}
+	}
+	return f
+}
+
+// AssessMSSQLOnly grades a SQL Server whose TLS could not be analysed.
+func AssessMSSQLOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "SQL Server's TLS (Schannel) has no post-quantum key exchange yet."}
+	finishGraded(s, mssqlFindings(s.MSSQL, nil), nil, nil)
+}
+
+func radsecFindings(r *model.RadSecResult, t *model.TLSResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "radsec", Title: title, Detail: detail})
+	}
+	if r.ClientCertRequested {
+		detail := "Mutual TLS as RFC 6614 requires."
+		if len(r.AcceptableCAs) > 0 {
+			detail += " Accepted client-certificate CAs: " + strings.Join(r.AcceptableCAs, "; ") + "."
+		}
+		add(model.SevOK, "RadSec requires a client certificate", detail)
+	} else if r.Error == "" {
+		add(model.SevHigh, "RadSec does not request a client certificate", "RFC 6614 requires mutual authentication; without it any TLS client can reach the RADIUS service (unless TLS-PSK is used).")
+	}
+	if r.RADIUS11 {
+		add(model.SevOK, "RADIUS/1.1 supported", "ALPN radius/1.1 (RFC 9765) removes the MD5-based authenticators and shared-secret obfuscation inside the TLS tunnel.")
+	} else {
+		add(model.SevInfo, "RADIUS/1.1 not supported", "Inside the tunnel RADIUS still uses MD5-based authenticators; RFC 9765 (ALPN radius/1.1) removes them.")
+	}
+	if t != nil {
+		for _, p := range t.Protocols {
+			if p.Supported && p.Version < 0x0303 {
+				add(model.SevMedium, "RadSec accepts "+p.Name, "RADIUS/TLS implementations must use TLS 1.2 or later (RFC 9765 / RFC 6614bis).")
+			}
+		}
+	}
+	if r.Error != "" {
+		add(model.SevMedium, "RadSec probe incomplete", r.Error)
+	}
+	return f
+}
+
+// AssessRadSecOnly grades a RadSec server whose TLS could not be analysed.
+func AssessRadSecOnly(s *model.ServiceResult) {
+	s.Quantum = &model.QuantumSummary{Verdict: "RadSec's protection is its TLS; its key exchange could not be determined."}
+	finishGraded(s, radsecFindings(s.RadSec, nil), nil, nil)
 }
