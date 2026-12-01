@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Added
+- **SNMP checks** (UDP 161, `snmp://`): SNMPv3 engine discovery (vendor,
+  MAC/IP in the engine ID, boots, uptime) and SNMPv1/v2c community probes
+  (`--snmp-communities`, default `public`).
+- **OpenVPN checks** (UDP/TCP 1194, `openvpn://`, `openvpn+tcp://`):
+  tls-auth/tls-crypt detection with an unauthenticated reset, and the full
+  TLS analysis tunnelled through the control channel when the server
+  answers.
 - **SMB checks** (TCP 445, `smb://`):
   - SMB 1 and per-dialect SMB 2/3 probes;
   - signing enabled/required, encryption, and SMB 3.1.1 ciphers, signing
