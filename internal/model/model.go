@@ -267,10 +267,13 @@ type TLSResult struct {
 	// HTTP holds security-relevant HTTP response headers (HTTPS only).
 	HTTP *HTTPInfo `json:"http,omitempty"`
 
-	Chains        [][]CertInfo `json:"chains,omitempty"` // one per distinct leaf
-	ChainTrusted  *bool        `json:"chainTrusted,omitempty"`
-	ChainError    string       `json:"chainError,omitempty"`
-	HostnameMatch *bool        `json:"hostnameMatch,omitempty"`
+	Chains [][]CertInfo `json:"chains,omitempty"` // one per distinct leaf
+	// MissingIntermediates are issuer certificates the server should have
+	// sent, fetched from the leaf's AIA caIssuers URL.
+	MissingIntermediates []CertInfo `json:"missingIntermediates,omitempty"`
+	ChainTrusted         *bool      `json:"chainTrusted,omitempty"`
+	ChainError           string     `json:"chainError,omitempty"`
+	HostnameMatch        *bool      `json:"hostnameMatch,omitempty"`
 }
 
 // Vulnerability statuses.
@@ -479,6 +482,64 @@ type DNSResult struct {
 	Error       string          `json:"error,omitempty"`
 }
 
+// SMBDialect is one SMB dialect and whether the server accepts it.
+type SMBDialect struct {
+	Name      string `json:"name"` // "SMB 1 (NT LM 0.12)", "SMB 2.0.2" … "SMB 3.1.1"
+	Code      uint16 `json:"code,omitempty"`
+	Supported bool   `json:"supported"`
+}
+
+// SMBResult describes an SMB server's negotiation.
+type SMBResult struct {
+	Dialects          []SMBDialect `json:"dialects"`
+	SMB1              bool         `json:"smb1"`
+	MaxDialect        string       `json:"maxDialect,omitempty"`
+	SigningEnabled    bool         `json:"signingEnabled"`
+	SigningRequired   bool         `json:"signingRequired"`
+	EncryptionCap     bool         `json:"encryptionCapable"` // SMB 3.x capability flag
+	Ciphers           []string     `json:"ciphers,omitempty"` // SMB 3.1.1 negotiated/accepted
+	SigningAlgorithms []string     `json:"signingAlgorithms,omitempty"`
+	PreauthIntegrity  string       `json:"preauthIntegrity,omitempty"`
+	Compression       []string     `json:"compression,omitempty"`
+	AuthMechanisms    []string     `json:"authMechanisms,omitempty"` // from the SPNEGO hint
+	ServerGUID        string       `json:"serverGuid,omitempty"`
+	// From the anonymous NTLM challenge.
+	NetBIOSComputer string `json:"netbiosComputer,omitempty"`
+	NetBIOSDomain   string `json:"netbiosDomain,omitempty"`
+	DNSComputer     string `json:"dnsComputer,omitempty"`
+	DNSDomain       string `json:"dnsDomain,omitempty"`
+	OSVersion       string `json:"osVersion,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
+// KerberosEtype is one Kerberos encryption type and whether the KDC accepts it.
+type KerberosEtype struct {
+	ID        int     `json:"id"`
+	Name      string  `json:"name"`
+	Supported bool    `json:"supported"`
+	Strength  string  `json:"strength"`
+	Quantum   Quantum `json:"quantum,omitempty"`
+	Note      string  `json:"note,omitempty"`
+}
+
+// KerberosResult describes a KDC.
+type KerberosResult struct {
+	Realm     string `json:"realm"`
+	Principal string `json:"principal"`
+	Transport string `json:"transport"` // tcp / udp
+	// PrincipalStatus: "exists (pre-auth required)", "unknown", "no pre-auth (AS-REP roastable)", "disabled"…
+	PrincipalStatus string          `json:"principalStatus,omitempty"`
+	PreauthRequired *bool           `json:"preauthRequired,omitempty"`
+	Etypes          []KerberosEtype `json:"etypes,omitempty"`
+	// PreauthEtypes are the etypes the KDC offered in PA-ETYPE-INFO2 for
+	// the principal (its stored keys).
+	PreauthEtypes []string `json:"preauthEtypes,omitempty"`
+	Salt          string   `json:"salt,omitempty"`
+	ClockSkew     string   `json:"clockSkew,omitempty"` // KDC time minus local time
+	ServerTime    string   `json:"serverTime,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
 // QuantumSummary is a plain-language post-quantum readiness verdict.
 type QuantumSummary struct {
 	// KeyExchange: does the service support a PQ/hybrid key exchange
@@ -499,11 +560,13 @@ type ServiceResult struct {
 	Protocol string `json:"protocol"` // "tls", "ssh", "closed", "unknown"
 	Error    string `json:"error,omitempty"`
 
-	TLS *TLSResult `json:"tls,omitempty"`
-	SSH *SSHResult `json:"ssh,omitempty"`
-	RDP *RDPResult `json:"rdp,omitempty"`
-	IKE *IKEResult `json:"ike,omitempty"`
-	DNS *DNSResult `json:"dns,omitempty"`
+	TLS *TLSResult      `json:"tls,omitempty"`
+	SSH *SSHResult      `json:"ssh,omitempty"`
+	RDP *RDPResult      `json:"rdp,omitempty"`
+	IKE *IKEResult      `json:"ike,omitempty"`
+	DNS *DNSResult      `json:"dns,omitempty"`
+	SMB *SMBResult      `json:"smb,omitempty"`
+	KRB *KerberosResult `json:"kerberos,omitempty"`
 
 	// Service is the well-known service name for the port ("https").
 	Service string `json:"service,omitempty"`

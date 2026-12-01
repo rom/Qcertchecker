@@ -197,7 +197,9 @@ func AssessTLS(s *model.ServiceResult) {
 				if c.ChainIndex > 0 && c.SelfSigned && (strings.HasPrefix(cf.Title, "Self-signed") || strings.HasPrefix(cf.Title, "Signed with")) {
 					continue
 				}
-				cf.Title = role + ": " + cf.Title
+				if cf.Category != "chain" && !(cf.Category == "trust" && strings.HasPrefix(cf.Title, "Distrusted")) {
+					cf.Title = role + ": " + cf.Title
+				}
 				if cf.Category == "certificate" || cf.Category == "key" {
 					cf.Category = "certificate"
 				}

@@ -114,3 +114,41 @@ func TestAssessRDP(t *testing.T) {
 		t.Fatalf("%s %+v", s.Grade, s.Findings)
 	}
 }
+
+func TestSMBKerberosTargetsAndAssess(t *testing.T) {
+	jobs, err := Plan(Config{Targets: []string{"smb://fs.corp.example", "kerberos://CORP.EXAMPLE@dc1.corp.example:88", "krb://dc2.corp.example"}})
+	if err != nil || len(jobs) != 3 {
+		t.Fatalf("%v %+v", err, jobs)
+	}
+	if jobs[0].Proto != "smb" || jobs[0].Port != 445 || jobs[1].Proto != "kerberos" || jobs[1].Realm != "CORP.EXAMPLE" || jobs[1].Host != "dc1.corp.example" {
+		t.Fatalf("%+v", jobs)
+	}
+	if realmFor("", "dc2.corp.example") != "CORP.EXAMPLE" {
+		t.Fatal("realmFor")
+	}
+
+	s := model.ServiceResult{SMB: &model.SMBResult{SMB1: true, SigningEnabled: true, MaxDialect: "SMB 2.1",
+		Dialects:       []model.SMBDialect{{Name: "SMB 1", Supported: true}, {Name: "SMB 2.1", Code: 0x0210, Supported: true}},
+		AuthMechanisms: []string{"NTLMSSP"}, NetBIOSComputer: "OLD01", OSVersion: "6.1 build 7601 (Windows 7 / Server 2008 R2)"}}
+	AssessSMB(&s)
+	titles := findingTitles(s.Findings)
+	for _, want := range []string{"SMBv1 enabled", "SMB signing not required", "No SMB 3.x support", "End-of-life Windows version", "Host details disclosed"} {
+		if !strings.Contains(titles, want) {
+			t.Errorf("missing %q in %s", want, titles)
+		}
+	}
+	if s.Grade != "C" {
+		t.Errorf("smb grade %s", s.Grade)
+	}
+
+	f := false
+	k := model.ServiceResult{KRB: &model.KerberosResult{Principal: "svc", PreauthRequired: &f, ClockSkew: "7m0s",
+		Etypes: []model.KerberosEtype{{ID: 23, Name: "rc4-hmac", Supported: true, Strength: "weak"}, {ID: 3, Name: "des-cbc-md5", Supported: true, Strength: "insecure"}, {ID: 18, Name: "aes256-cts-hmac-sha1-96", Supported: true, Strength: "strong"}}}}
+	AssessKerberos(&k)
+	titles = findingTitles(k.Findings)
+	for _, want := range []string{"AS-REP roastable", "DES Kerberos", "RC4/3DES", "clock skew", "AES-SHA2"} {
+		if !strings.Contains(titles, want) {
+			t.Errorf("missing %q in %s", want, titles)
+		}
+	}
+}

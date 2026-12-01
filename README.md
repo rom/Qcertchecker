@@ -98,6 +98,45 @@ exclusively with `--enable`. The GUI has checkboxes for the same.
   - Each nameserver is checked for UDP/TCP reachability, SOA-serial
     consistency and recursion.
 
+### SMB and Kerberos
+Switch these off with `--disable smb,kerberos`.
+- **SMB** (TCP 445, or `smb://host`):
+  - Probes SMB 1 and each SMB 2/3 dialect, and reports whether signing is
+    enabled or required and whether encryption is available.
+  - SMB 3.1.1: the encryption ciphers, signing algorithms, pre-auth
+    integrity and compression the server negotiates.
+  - Reads the authentication mechanisms the server advertises.
+  - An anonymous NTLM challenge reveals the computer name, domain and OS
+    version.
+  - Flags SMBv1, signing that isn't required (NTLM relay), missing SMB 3,
+    and end-of-life Windows.
+  - No session is established and no credentials are sent.
+- **Kerberos** (TCP/UDP 88, or `kerberos://REALM@kdc`):
+  - Unauthenticated AS-REQs reveal which encryption types the KDC accepts
+    for a principal (DES and RC4 are flagged), plus the etypes and salt in
+    the pre-auth hint.
+  - Flags principals that don't require pre-authentication (**AS-REP
+    roastable**) and clock skew over 5 minutes.
+  - The realm comes from `--krb-realm`, the target, or the host name. A
+    wrong-realm reply is followed automatically.
+
+### Intermediate certificates
+Served chains and uploaded bundles are both analysed:
+- **Missing intermediates** are detected and, like browsers do, fetched
+  from the certificate's AIA caIssuers URL to confirm the fix. They are
+  shown in the report. `--no-aia` turns the download off.
+- **Problems with intermediates**:
+  - expired or not-yet-valid intermediates, or ones expiring before the
+    leaf;
+  - not a CA (no `CA:TRUE`), or no keyCertSign;
+  - path-length violations;
+  - an EKU that excludes serverAuth;
+  - signatures that don't verify (e.g. a re-keyed CA);
+  - wrong order, duplicates, extraneous certificates, expired cross-signs;
+  - distrusted CAs (WoSign, StartCom, TrustCor, Camerfirma, Entrust after
+    Nov 2024, Chunghwa and NetLock after Aug 2025, …).
+- A missing intermediate caps the grade at B, as SSL Labs does.
+
 ### E-mail domains
 - An `mx:example.com` target scans every MX host on port 25 with STARTTLS,
   in the spirit of CheckTLS's receiver test.
@@ -245,6 +284,9 @@ qcertchecker -p tls -t 32 --sort grade --desc 192.0.2.0/28
 # Mail domain: MX hosts over STARTTLS + MTA-STS / TLS-RPT
 qcertchecker mx:example.com
 
+# File server and domain controller
+qcertchecker smb://fs.corp.example kerberos://CORP.EXAMPLE@dc1.corp.example
+
 # VPN gateway, DNSSEC zone, a nameserver and an RDP host
 qcertchecker ike://vpn.example.com dnssec:example.com ns1.example.com:53 rdp.example.com:3389
 
@@ -306,6 +348,10 @@ internal/certcache    certificate cache, change detection, exclusions
 internal/rdpscan      RDP security-layer negotiation probe
 internal/ikescan      IKEv2/IKEv1 responder probe (UDP 500/4500), transform enumeration
 internal/dnsscan      DNS wire client, DNS server checks, DNSSEC chain validation
+internal/smbscan      SMB 1/2/3 negotiation, signing/encryption, NTLM challenge info
+internal/krbscan      Kerberos AS-REQ probes: etypes, pre-auth, clock skew
+internal/chaincheck   chain analysis: missing intermediates (AIA), intermediate problems
+internal/i18n         translation catalogs (English, Swedish)
 internal/report       text / JSON / CSV / Markdown / HTML / PDF writers
 internal/web          web GUI (embedded assets) and JSON API
 internal/target, portspec   target & port parsing (from qphpscanner)

@@ -252,9 +252,11 @@ func deriveTLS(s *model.ServiceResult) ([]model.Finding, []gradeCap) {
 	// Chain completeness, stapling, CT.
 	if len(t.Chains) > 0 && len(t.Chains[0]) > 0 {
 		leaf := t.Chains[0][0]
-		if t.ChainTrusted != nil && !*t.ChainTrusted && len(t.Chains[0]) == 1 && !leaf.SelfSigned && strings.Contains(t.ChainError, "unknown authority") {
-			add(model.SevMedium, "chain", "Incomplete certificate chain", "The server sends only the leaf certificate; clients without the intermediate cached will fail to validate it. Serve the full chain (leaf + intermediates).")
-			capTo("B", "incomplete certificate chain")
+		for _, cf := range leaf.Findings {
+			if cf.Category == "chain" && cf.Title == "Missing intermediate certificate" {
+				capTo("B", "incomplete certificate chain")
+				break
+			}
 		}
 		if leaf.MustStaple && !t.OCSPStapled {
 			add(model.SevMedium, "chain", "OCSP Must-Staple certificate without a stapled response", "Clients that enforce Must-Staple will refuse the connection.")

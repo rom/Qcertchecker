@@ -42,6 +42,8 @@ type Options struct {
 	// ExpiryCritDays is the hard limit: certificates expiring within this
 	// many days get a high finding (default 7). Expired is always critical.
 	ExpiryCritDays int
+	// FetchAIA lets bundle analysis download missing intermediates.
+	FetchAIA bool
 }
 
 // Default expiry limits.

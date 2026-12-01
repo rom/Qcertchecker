@@ -219,6 +219,23 @@ func writeMarkdown(w io.Writer, r *model.ScanResult, lang string) error {
 				b.WriteString(l("\n"))
 			}
 		}
+		if m := s.SMB; m != nil {
+			fmt.Fprintf(&b, l("**SMB:** max %s · SMB1 %v · signing required %v · encryption %v %s · NTLM host %s / %s · OS %s\n\n"),
+				m.MaxDialect, m.SMB1, m.SigningRequired, m.EncryptionCap, strings.Join(m.Ciphers, ","), m.NetBIOSComputer, m.DNSDomain, m.OSVersion)
+		}
+		if k := s.KRB; k != nil {
+			fmt.Fprintf(&b, l("**Kerberos:** realm %s · principal %s (%s) · clock skew %s\n\n| Etype | Supported | Strength |\n|---|---|---|\n"), k.Realm, k.Principal, k.PrincipalStatus, k.ClockSkew)
+			for _, e := range k.Etypes {
+				fmt.Fprintf(&b, "| %s | %v | %s |\n", e.Name, e.Supported, l(e.Strength))
+			}
+			b.WriteString("\n")
+		}
+		if t := s.TLS; t != nil {
+			for _, mi := range t.MissingIntermediates {
+				b.WriteString(l("**Missing intermediate (fetched via AIA):**\n\n"))
+				mdCert(&b, mi, lang)
+			}
+		}
 		if h := s.SSH; h != nil {
 			fmt.Fprintf(&b, l("**Banner:** `%s` · strict KEX: %v\n\n"), mdEsc(h.Banner), h.StrictKex)
 			for _, sec := range []struct {

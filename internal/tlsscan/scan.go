@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/rom/qcertchecker/internal/certinfo"
+	"github.com/rom/qcertchecker/internal/chaincheck"
 	"github.com/rom/qcertchecker/internal/model"
 	"github.com/rom/qcertchecker/internal/tlsreg"
 )
@@ -45,6 +46,8 @@ type Options struct {
 	// ExpiryWarnDays / ExpiryCritDays are the soft and hard certificate
 	// expiry limits (see certinfo.Options).
 	ExpiryWarnDays, ExpiryCritDays int
+	// FetchAIA downloads missing intermediates from the AIA caIssuers URL.
+	FetchAIA bool
 	// Roots overrides the system trust store (tests).
 	Roots *x509.CertPool
 	// Now overrides the clock for certificate checks (tests).
@@ -681,44 +684,42 @@ func (s *Scanner) collectCertificates(ctx context.Context, res *model.TLSResult,
 				parsed = append(parsed, c)
 			}
 		}
-		// Verify.
+		// Verify and analyse the chain (missing / problematic intermediates).
 		if len(parsed) > 0 && len(parsed) == len(ch.certs) {
+			// Strict verification exactly as served (EKU any, as before).
 			inter := x509.NewCertPool()
 			for _, c := range parsed[1:] {
 				inter.AddCert(c)
 			}
-			vo := x509.VerifyOptions{Roots: roots, Intermediates: inter, CurrentTime: s.now(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}
-			_, err := parsed[0].Verify(vo)
-			trusted := err == nil
+			_, verr := parsed[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: inter, CurrentTime: s.now(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+			an := chaincheck.Analyze(ctx, parsed, chaincheck.Options{Roots: roots, Now: s.now(), FetchAIA: s.opts.FetchAIA, ForTLS: true})
+			trusted := verr == nil || an.Trusted
 			infos[0].Trusted = &trusted
+			infos[0].Findings = append(infos[0].Findings, an.Findings...)
+			model.SortFindings(infos[0].Findings)
 			if ci == 0 {
 				res.ChainTrusted = &trusted
-				if err != nil {
-					res.ChainError = err.Error()
+				switch {
+				case verr == nil:
+				case an.Trusted:
+					res.ChainError = "trusted only after fetching the missing intermediate certificate(s) via AIA"
+				default:
+					res.ChainError = verr.Error()
 				}
 				if hostname != "" {
 					m := parsed[0].VerifyHostname(hostname) == nil
 					res.HostnameMatch = &m
 				}
 			}
-			chainOrderFindings(parsed, infos)
+			for i, f := range an.Fetched {
+				mi := certinfo.AnalyzeCertificate(f, certinfo.Options{Now: s.now(), IncludePEM: true,
+					ExpiryWarnDays: s.opts.ExpiryWarnDays, ExpiryCritDays: s.opts.ExpiryCritDays})
+				mi.ChainIndex = -1
+				mi.Source = "missing from chain " + strconv.Itoa(ci+1) + "; fetched from " + an.FetchedFrom[i]
+				res.MissingIntermediates = append(res.MissingIntermediates, mi)
+			}
 		}
 		res.Chains = append(res.Chains, infos)
-	}
-}
-
-func chainOrderFindings(parsed []*x509.Certificate, infos []model.CertInfo) {
-	for i := 0; i+1 < len(parsed); i++ {
-		if parsed[i].CheckSignatureFrom(parsed[i+1]) != nil && string(parsed[i].RawIssuer) != string(parsed[i+1].RawSubject) {
-			infos[0].Findings = append(infos[0].Findings, model.Finding{Severity: model.SevLow, Category: "chain",
-				Title: "Chain order incorrect", Detail: fmt.Sprintf("Certificate #%d is not issued by #%d.", i, i+1)})
-			break
-		}
-	}
-	last := parsed[len(parsed)-1]
-	if len(parsed) > 1 && last.IsCA && string(last.RawSubject) == string(last.RawIssuer) {
-		infos[0].Findings = append(infos[0].Findings, model.Finding{Severity: model.SevInfo, Category: "chain",
-			Title: "Root certificate included in served chain", Detail: "Sending the trust anchor wastes bytes; clients ignore it."})
 	}
 }
 

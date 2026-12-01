@@ -210,6 +210,9 @@ type scanRequest struct {
 	Disable        []string `json:"disable"`
 	Resolver       string   `json:"resolver"`
 	Lang           string   `json:"lang"`
+	KrbRealm       string   `json:"krbRealm"`
+	KrbUser        string   `json:"krbUser"`
+	NoAIA          bool     `json:"noAia"`
 }
 
 // MaxConcurrency caps the parallel workers a GUI user may request.
@@ -255,6 +258,13 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg.Disable = append(append([]string(nil), s.ScanConfig.Disable...), req.Disable...)
+	if req.KrbRealm != "" {
+		cfg.KrbRealm = strings.TrimSpace(req.KrbRealm)
+	}
+	if req.KrbUser != "" {
+		cfg.KrbUser = strings.TrimSpace(req.KrbUser)
+	}
+	cfg.NoAIA = cfg.NoAIA || req.NoAIA
 	if req.Resolver != "" {
 		cfg.Resolver = strings.TrimSpace(req.Resolver)
 	}
@@ -399,7 +409,8 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	opts := certinfo.Options{Now: s.ScanConfig.Now, ExpiryWarnDays: warn, ExpiryCritDays: crit}
+	opts := certinfo.Options{Now: s.ScanConfig.Now, ExpiryWarnDays: warn, ExpiryCritDays: crit,
+		FetchAIA: !s.ScanConfig.NoAIA && r.FormValue("noAia") != "true"}
 	var names []string
 	if r.MultipartForm != nil {
 		for _, fh := range r.MultipartForm.File["files"] {

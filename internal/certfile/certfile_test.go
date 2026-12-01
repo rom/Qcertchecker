@@ -249,3 +249,33 @@ func TestPKCS7AndJunk(t *testing.T) {
 		t.Error("empty should error")
 	}
 }
+
+func TestBundleChainChecks(t *testing.T) {
+	rootKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	rootTm := &x509.Certificate{SerialNumber: big.NewInt(10), Subject: pkix.Name{CommonName: "Bundle Root"}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(1000 * time.Hour)}
+	rootDER, _ := x509.CreateCertificate(rand.Reader, rootTm, rootTm, &rootKey.PublicKey, rootKey)
+	root, _ := x509.ParseCertificate(rootDER)
+	// Intermediate without CA:TRUE (a common misissuance in private PKIs).
+	interKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	interTm := &x509.Certificate{SerialNumber: big.NewInt(11), Subject: pkix.Name{CommonName: "Broken Intermediate"}, BasicConstraintsValid: true,
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(1000 * time.Hour)}
+	interDER, _ := x509.CreateCertificate(rand.Reader, interTm, root, &interKey.PublicKey, rootKey)
+	inter, _ := x509.ParseCertificate(interDER)
+	leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafDER, _ := x509.CreateCertificate(rand.Reader, leafTemplate(200), inter, &leafKey.PublicKey, interKey)
+	// Intermediate first, then the leaf: wrong order.
+	data := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: interDER}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})...)
+	fr := Analyze("fullchain.pem", data, opts())
+	var leaf model.CertInfo
+	for _, it := range fr.Items {
+		if it.CommonName == "www.example.com" {
+			leaf = it
+		}
+	}
+	for _, want := range []string{"Chain order incorrect", "Intermediate is not a CA certificate", "Bundle does not validate"} {
+		if !hasFinding(leaf, want) {
+			t.Errorf("missing %q: %+v", want, leaf.Findings)
+		}
+	}
+}

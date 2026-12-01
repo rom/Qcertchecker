@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/rom/qcertchecker/internal/certinfo"
 	"github.com/rom/qcertchecker/internal/model"
@@ -278,4 +279,103 @@ func orDefault(v, d int) int {
 		return d
 	}
 	return v
+}
+
+// AssessSMB rates an SMB server.
+func AssessSMB(s *model.ServiceResult) {
+	r := s.SMB
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "smb", Title: title, Detail: detail})
+	}
+	if r.SMB1 {
+		add(model.SevHigh, "SMBv1 enabled", "SMB 1 is deprecated, unencrypted and the vector of EternalBlue/WannaCry (CVE-2017-0144); disable it (Windows has done so by default since 2017).")
+	}
+	switch {
+	case !r.SigningEnabled && !r.SigningRequired:
+		add(model.SevHigh, "SMB signing disabled", "Without signing, sessions can be tampered with and NTLM authentication relayed.")
+	case !r.SigningRequired:
+		add(model.SevMedium, "SMB signing not required", "Clients may connect unsigned, enabling NTLM relay attacks (e.g. ntlmrelayx). Require signing (enabled by default for all connections since Windows 11 24H2 / Server 2025).")
+	default:
+		f = append(f, model.Finding{Severity: model.SevOK, Category: "smb", Title: "SMB signing required"})
+	}
+	best := ""
+	for _, d := range r.Dialects {
+		if d.Supported && d.Code != 0 {
+			best = d.Name
+		}
+	}
+	switch {
+	case best == "" && r.SMB1:
+		add(model.SevHigh, "Only SMB 1 supported", "")
+	case best == "SMB 2.0.2" || best == "SMB 2.1":
+		add(model.SevMedium, "No SMB 3.x support", "SMB 2 has no encryption; data travels in clear text.")
+	case best != "SMB 3.1.1" && best != "":
+		add(model.SevLow, "SMB 3.1.1 not supported", "3.1.1 adds pre-authentication integrity (downgrade protection) and AES-GCM.")
+	}
+	if len(r.Ciphers) > 0 {
+		has := func(c string) bool { return contains(r.Ciphers, c) }
+		if !has("AES-256-GCM") && !has("AES-128-GCM") {
+			add(model.SevLow, "Only AES-CCM encryption offered", "AES-GCM is faster and preferred.")
+		}
+		if !has("AES-256-GCM") && !has("AES-256-CCM") {
+			add(model.SevInfo, "No 256-bit SMB encryption", "AES-256-GCM (Windows Server 2022+) gives the largest margin, including against Grover's algorithm.")
+		}
+	}
+	if contains(r.AuthMechanisms, "NTLMSSP") {
+		add(model.SevInfo, "NTLM authentication offered", "NTLM is vulnerable to relay and offline cracking; prefer Kerberos and restrict NTLM where possible.")
+	}
+	if r.NetBIOSComputer != "" || r.DNSDomain != "" {
+		add(model.SevInfo, "Host details disclosed without authentication",
+			fmt.Sprintf("NTLM challenge reveals computer %s, domain %s (%s), OS %s.", r.NetBIOSComputer, r.NetBIOSDomain, r.DNSDomain, r.OSVersion))
+	}
+	if strings.HasPrefix(r.OSVersion, "5.") || strings.HasPrefix(r.OSVersion, "6.0") || strings.HasPrefix(r.OSVersion, "6.1") || strings.HasPrefix(r.OSVersion, "6.2") || strings.HasPrefix(r.OSVersion, "6.3") {
+		add(model.SevHigh, "End-of-life Windows version", r.OSVersion+" no longer receives security updates.")
+	}
+	s.Quantum = &model.QuantumSummary{Verdict: "SMB 3 encryption keys come from Kerberos or NTLM session keys; there is no post-quantum key exchange. AES-256 is considered quantum-resistant."}
+	finishGraded(s, f, nil, nil)
+}
+
+// AssessKerberos rates a KDC.
+func AssessKerberos(s *model.ServiceResult) {
+	r := s.KRB
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "kerberos", Title: title, Detail: detail})
+	}
+	if r.PreauthRequired != nil && !*r.PreauthRequired {
+		add(model.SevHigh, "Kerberos pre-authentication not required (AS-REP roastable)",
+			"The KDC issued an AS-REP for "+r.Principal+" without proof of the password; its encrypted part can be cracked offline. Enable pre-authentication (clear DONT_REQ_PREAUTH).")
+	}
+	var des, rc4, sha2 []string
+	for _, e := range r.Etypes {
+		if !e.Supported {
+			continue
+		}
+		switch {
+		case e.Strength == "insecure":
+			des = append(des, e.Name)
+		case e.ID == 23 || e.ID == 16:
+			rc4 = append(rc4, e.Name)
+		case e.ID == 19 || e.ID == 20:
+			sha2 = append(sha2, e.Name)
+		}
+	}
+	if len(des) > 0 {
+		add(model.SevHigh, "DES Kerberos encryption types accepted", strings.Join(des, ", ")+" (RFC 6649 deprecates single DES).")
+	}
+	if len(rc4) > 0 {
+		add(model.SevMedium, "RC4/3DES Kerberos encryption types accepted", strings.Join(rc4, ", ")+": deprecated by RFC 8429; RC4 tickets make Kerberoasting much faster. Allow AES only.")
+	}
+	if len(r.Etypes) > 0 && len(sha2) == 0 {
+		add(model.SevInfo, "AES-SHA2 encryption types not offered", "aes256-cts-hmac-sha384-192 (RFC 8009) replaces the SHA-1 based AES etypes.")
+	}
+	if d, err := time.ParseDuration(r.ClockSkew); err == nil && (d > 5*time.Minute || d < -5*time.Minute) {
+		add(model.SevMedium, "KDC clock skew over 5 minutes", "Skew of "+r.ClockSkew+" relative to this scanner; Kerberos rejects tickets outside the allowed skew (check NTP).")
+	}
+	if r.Error != "" {
+		add(model.SevInfo, "Kerberos probe incomplete", r.Error)
+	}
+	s.Quantum = &model.QuantumSummary{Verdict: "Kerberos uses symmetric keys derived from passwords; AES-256 is considered quantum-resistant, but PKINIT (smart-card logon) relies on classical RSA/DH."}
+	finishGraded(s, f, nil, nil)
 }

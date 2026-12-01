@@ -3,6 +3,22 @@
 ## Unreleased
 
 ### Added
+- **SMB checks** (TCP 445, `smb://`):
+  - SMB 1 and per-dialect SMB 2/3 probes;
+  - signing enabled/required, encryption, and SMB 3.1.1 ciphers, signing
+    algorithms and compression;
+  - SPNEGO authentication mechanisms, and anonymous NTLM host/domain/OS
+    disclosure.
+- **Kerberos checks** (TCP/UDP 88, `kerberos://REALM@kdc`): accepted
+  encryption types, pre-auth etypes and salt, AS-REP roastable
+  principals, clock skew, automatic realm correction.
+  `--krb-realm` / `--krb-user`.
+- **Chain analysis** for served chains and file bundles:
+  - missing intermediates (fetched via AIA; `--no-aia` to disable);
+  - intermediate problems: expiry, CA flag, keyCertSign, path length,
+    EKU, signature;
+  - order, duplicates, extraneous certificates, expired cross-signs,
+    distrusted CAs.
 - **Internationalisation**:
   - English and Swedish for the web GUI and for the text, Markdown, HTML
     and PDF reports.

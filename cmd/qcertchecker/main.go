@@ -44,6 +44,8 @@ type options struct {
 	sortKey                        string
 	disable, enable, resolver      string
 	lang                           string
+	krbRealm, krbUser              string
+	noAIA                          bool
 	sigWarn, sigCrit               int
 	cachePath                      string
 	noCache, cacheList, cacheClear bool
@@ -73,6 +75,8 @@ Targets: host, host:port, [v6]:port, ssh://host, https://host, smtp://host:587,
          ike://vpn.example.com → IKE/IPsec on UDP 500 and 4500
          dnssec:example.com[@resolver] → DNSSEC zone check;  host:53 → DNS server checks
          host:3389 → RDP security negotiation + TLS
+         smb://host (445) → SMB dialects, signing, encryption, NTLM info
+         kerberos://REALM@kdc (88) → Kerberos etypes, pre-auth, clock skew
 
 Examples:
   qcertchecker example.com
@@ -120,6 +124,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	str(&o.disable, []string{"disable"}, "", "comma-separated checks to skip: "+strings.Join(scanner.Checks, ","))
 	str(&o.enable, []string{"enable"}, "", "comma-separated checks to run exclusively (all others are skipped)")
 	str(&o.lang, []string{"lang"}, "auto", "report language: en, sv, or auto (from LC_ALL/LC_MESSAGES/LANG); JSON and CSV are always English")
+	str(&o.krbRealm, []string{"krb-realm"}, "", "Kerberos realm for port-88 probes (default: derived from the host name)")
+	str(&o.krbUser, []string{"krb-user"}, "", "Kerberos principal for probes (default: Administrator, then krbtgt)")
+	fs.BoolVar(&o.noAIA, "no-aia", false, "do not download missing intermediate certificates from AIA URLs")
 	str(&o.resolver, []string{"resolver"}, "", "DNS resolver (host[:port]) for dnssec: targets (default: system resolver)")
 	fs.IntVar(&o.sigWarn, "sig-expiry-warn", 3, "DNSSEC signature (RRSIG) expiry soft limit in days")
 	fs.IntVar(&o.sigCrit, "sig-expiry-crit", 1, "DNSSEC signature (RRSIG) expiry hard limit in days")
@@ -301,14 +308,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			result.Files = append(result.Files, model.FileResult{Name: name, Errors: []string{err.Error()}})
 			continue
 		}
-		result.Files = append(result.Files, certfile.Analyze(name, data, certinfo.Options{ExpiryWarnDays: o.expiryWarn, ExpiryCritDays: o.expiryCrit}))
+		result.Files = append(result.Files, certfile.Analyze(name, data, certinfo.Options{ExpiryWarnDays: o.expiryWarn, ExpiryCritDays: o.expiryCrit, FetchAIA: !o.noAIA}))
 	}
 
 	if len(targets) > 0 {
 		cfg := scanner.Config{Targets: targets, Ports: o.ports, Protocol: o.protocol, StartTLS: o.starttls,
 			SNI: o.sni, Quick: o.quick, Safe: o.safe, Timeout: o.timeout, Concurrency: o.concurrency,
 			ExpiryWarnDays: o.expiryWarn, ExpiryCritDays: o.expiryCrit, SigExpiryWarnDays: o.sigWarn, SigExpiryCritDays: o.sigCrit,
-			Disable: disabled, Resolver: o.resolver}
+			Disable: disabled, Resolver: o.resolver, NoAIA: o.noAIA, KrbRealm: o.krbRealm, KrbUser: o.krbUser}
 		if o.starttls != "auto" && o.starttls != "none" && !tlsscan.ValidStartTLS(o.starttls) {
 			fmt.Fprintf(stderr, "invalid --starttls %q\n", o.starttls)
 			return 1
@@ -385,7 +392,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // "qcertchecker example.com -p 443" works like most CLIs.
 func reorder(args []string) []string {
 	var flags, pos []string
-	valueFlags := map[string]bool{"lang": true, "disable": true, "enable": true, "resolver": true, "sig-expiry-warn": true, "sig-expiry-crit": true, "cache": true, "cache-exclude": true, "cache-unexclude": true, "cache-drop": true, "threads": true, "t": true, "port": true, "web-port": true, "expiry-warn": true, "expiry-crit": true, "sort": true, "ports": true, "p": true, "protocol": true, "starttls": true, "sni": true, "timeout": true,
+	valueFlags := map[string]bool{"krb-realm": true, "krb-user": true, "lang": true, "disable": true, "enable": true, "resolver": true, "sig-expiry-warn": true, "sig-expiry-crit": true, "cache": true, "cache-exclude": true, "cache-unexclude": true, "cache-drop": true, "threads": true, "t": true, "port": true, "web-port": true, "expiry-warn": true, "expiry-crit": true, "sort": true, "ports": true, "p": true, "protocol": true, "starttls": true, "sni": true, "timeout": true,
 		"concurrency": true, "c": true, "file": true, "f": true, "targets-file": true, "iL": true, "format": true, "out": true,
 		"o": true, "fail-on": true, "listen": true, "web-user": true, "web-pass": true}
 	for i := 0; i < len(args); i++ {
@@ -481,6 +488,8 @@ func runWeb(o options, cache *certcache.Store, disabled []string, stderr io.Writ
 	s.Cache = cache
 	s.ScanConfig.Disable = disabled
 	s.ScanConfig.Resolver = o.resolver
+	s.ScanConfig.NoAIA = o.noAIA
+	s.ScanConfig.KrbRealm, s.ScanConfig.KrbUser = o.krbRealm, o.krbUser
 	s.ScanConfig.Concurrency = o.concurrency
 	s.ScanConfig.Safe = o.safe
 	pass := o.webPass

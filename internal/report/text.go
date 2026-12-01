@@ -400,6 +400,12 @@ func textService(t *tw, s model.ServiceResult) {
 	if s.DNS != nil {
 		textDNS(t, s.DNS)
 	}
+	if s.SMB != nil {
+		textSMB(t, s.SMB)
+	}
+	if s.KRB != nil {
+		textKRB(t, s.KRB)
+	}
 	if len(s.Findings) > 0 {
 		t.f(t.l("  %s\n"), t.c(cBold, t.l("Findings")))
 		for _, f := range s.Findings {
@@ -523,6 +529,10 @@ func textTLS(t *tw, r *model.TLSResult) {
 		t.f(t.l("  %s"), t.c(cDim, "("+r.ChainError+")"))
 	}
 	t.f("%s", t.l("\n"))
+	for _, m := range r.MissingIntermediates {
+		t.f(t.l("  %s\n"), t.c(cYellow, t.l("Missing intermediate (fetched via AIA):")))
+		textCert(t, m, "      ")
+	}
 	for ci, ch := range r.Chains {
 		t.f(t.l("  %s\n"), t.c(cBold, fmt.Sprintf(t.l("Certificate chain %d:"), ci+1)))
 		for _, c := range ch {
@@ -758,5 +768,57 @@ func textDNS(t *tw, r *model.DNSResult) {
 	}
 	for _, ns := range r.Nameservers {
 		t.f(t.l("      NS     %-30s %-15s UDP %s TCP %s serial %d recursion %s %s\n"), ns.Name, ns.IP, t.on(ns.UDP), t.on(ns.TCP), ns.Serial, t.on(ns.Recursion), t.c(cDim, ns.Error))
+	}
+}
+
+func textSMB(t *tw, r *model.SMBResult) {
+	t.f(t.l("  %s max dialect %s  signing enabled: %s  required: %s  encryption: %s\n"), t.c(cBold, t.l("SMB:")),
+		r.MaxDialect, t.on(r.SigningEnabled), t.on(r.SigningRequired), t.on(r.EncryptionCap))
+	for _, d := range r.Dialects {
+		col := cDim
+		if d.Supported {
+			col = cGreen
+			if d.Code == 0 {
+				col = cRed
+			}
+		}
+		t.f("      %-22s %s\n", d.Name, t.c(col, t.on(d.Supported)))
+	}
+	kv := func(k, v string) {
+		if v != "" {
+			t.f("  %-24s %s\n", t.l(k)+":", v)
+		}
+	}
+	kv("Ciphers", strings.Join(r.Ciphers, ", "))
+	kv("Signing algorithms", strings.Join(r.SigningAlgorithms, ", "))
+	kv("Pre-auth integrity", r.PreauthIntegrity)
+	kv("Compression", strings.Join(r.Compression, ", "))
+	kv("Auth mechanisms", strings.Join(r.AuthMechanisms, ", "))
+	kv("NetBIOS computer", r.NetBIOSComputer)
+	kv("NetBIOS domain", r.NetBIOSDomain)
+	kv("DNS computer", r.DNSComputer)
+	kv("DNS domain", r.DNSDomain)
+	kv("OS version", r.OSVersion)
+	kv("Server GUID", r.ServerGUID)
+}
+
+func textKRB(t *tw, r *model.KerberosResult) {
+	pre := "—"
+	if r.PreauthRequired != nil {
+		pre = t.on(*r.PreauthRequired)
+	}
+	t.f(t.l("  %s realm %s  principal %s (%s)  transport %s  pre-auth required: %s\n"), t.c(cBold, t.l("Kerberos:")),
+		r.Realm, r.Principal, r.PrincipalStatus, r.Transport, pre)
+	if r.ClockSkew != "" {
+		t.f(t.l("  KDC time %s (skew %s)\n"), r.ServerTime, r.ClockSkew)
+	}
+	if len(r.PreauthEtypes) > 0 {
+		t.f(t.l("  Pre-auth etypes: %s  salt: %s\n"), strings.Join(r.PreauthEtypes, ", "), r.Salt)
+	}
+	for _, e := range r.Etypes {
+		if !e.Supported {
+			continue
+		}
+		t.f("      %-30s %-11s %s\n", e.Name, t.c(strengthColor(e.Strength), t.l(e.Strength)), t.c(cDim, e.Note))
 	}
 }
