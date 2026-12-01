@@ -371,7 +371,7 @@ window.QCC_I18N = {
   "DNSSEC insecure": "DNSSEC osäker",
   "Zones that are unsigned or whose chain of trust does not validate": "Zoner som är osignerade eller vars förtroendekedja inte valideras",
   "PQ key exchange": "Kvantsäkert nyckelutbyte",
-  "TLS / SSH / IKE services offering a hybrid or post-quantum key exchange": "TLS-/SSH-/IKE-tjänster som erbjuder hybrid eller kvantsäkert nyckelutbyte",
+  "Services (TLS, SSH, IKE, QUIC, WireGuard) offering a hybrid or post-quantum key exchange": "Tjänster (TLS, SSH, IKE, QUIC, WireGuard) som erbjuder hybrid eller kvantsäkert nyckelutbyte",
   "vulnerable": "sårbara",
   "Services with at least one confirmed vulnerability": "Tjänster med minst en bekräftad sårbarhet",
   "expired certs": "utgångna cert.",

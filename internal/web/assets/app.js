@@ -860,7 +860,10 @@
   }
 
   // ------------------------------------------------- RDP / IKE / DNS(SEC)
-  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN" };
+  const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC", smb: "SMB", kerberos: "Kerberos", snmp: "SNMP", openvpn: "OpenVPN", quic: "QUIC", wireguard: "WireGuard" };
+  // UDP-only protocols: the card header shows "port/udp" so a QUIC card is
+  // distinguishable from the TCP (TLS) card of the same host:port.
+  const UDP_PROTOS = new Set(["quic", "wireguard"]);
   const protoName = (p) => PROTO_NAMES[p] || _v("proto", p || "unknown");
   function protoPill(p) {
     return el("span", { class: "proto proto-svc proto-" + (PROTO_NAMES[p] ? p : "other"), text: protoName(p) });
@@ -1075,6 +1078,63 @@
     return sub("OpenVPN", null, g,
       el("p", { class: "note", text: _t("Data-channel ciphers (data-ciphers) are negotiated after authentication and are not visible.") }),
       o.error ? el("p", { class: "error", text: _t("OpenVPN error: {err}", { err: o.error }) }) : null);
+  }
+
+  // ------------------------------------------------------------ WireGuard
+  // state: "open|filtered" (no client config; WireGuard is silent to
+  // non-peers), "handshake ok", "bad response", "no response".
+  const WG_STATE_CLS = { "handshake ok": "vs-ok", "bad response": "vs-bad", "no response": "vs-warn" };
+  const WG_STATE_TIP = {
+    "open|filtered": N_("No client configuration given: WireGuard does not answer unauthenticated packets, so an open port cannot be told apart from a filtered one"),
+    "handshake ok": N_("The server answered the handshake initiation with a valid response"),
+    "bad response": N_("The server answered, but the response did not verify (wrong server key or preshared key?)"),
+    "no response": N_("No answer to an authenticated handshake initiation (wrong keys, peer not configured, or port filtered)"),
+  };
+  function wgStatePill(st) {
+    return el("span", { class: "vstat " + (WG_STATE_CLS[st] || "vs-na"), text: _v("wgstate", st), title: WG_STATE_TIP[st] ? _t(WG_STATE_TIP[st]) : null });
+  }
+  function wgBox(w) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(kvCellNode(_t("State"), w.state ? wgStatePill(w.state) : el("span", { class: "v-unk", text: "—" })));
+    g.appendChild(boolCell(_t("Authenticated probe"), !!w.authenticated, { good: null, tip: _t("A Noise_IKpsk2 handshake initiation built from the client configuration was sent") }));
+    g.appendChild(kvCellNode(_t("Preshared key"), w.psk
+      ? el("span", { class: "v-good", text: _t("yes — post-quantum mitigation") })
+      : el("span", { class: w.authenticated ? "v-warn" : "v-unk", text: w.authenticated ? _t("no") : "—" }),
+    _t("A preshared key is WireGuard's only protection against a future quantum computer")));
+    g.appendChild(boolCell(_t("Cookie reply"), !!w.cookieReply, { good: null, tip: _t("The server answered with a cookie reply (under load / DoS protection)") }));
+    const kv = kvList();
+    kv.add(_t("Server public key"), w.peerKey, "mono wrap-any");
+    return sub("WireGuard", null, g, kv,
+      !w.authenticated ? el("p", { class: "note", text: _t("Without a client configuration only closed vs. open|filtered can be told apart; add a wg-quick config under “WireGuard (optional)” for a real handshake.") }) : null,
+      w.error ? el("p", { class: "error", text: _t("WireGuard error: {err}", { err: w.error }) }) : null);
+  }
+
+  // ------------------------------------------------------------ QUIC
+  function quicVerPill(v) {
+    const s = String(v || "");
+    const cls = /greas|reserved/i.test(s) ? "vs-na" : /draft|google|gquic|\bQ0\d\d/i.test(s) ? "vs-warn" : "vs-ok";
+    return el("span", { class: "vstat " + cls, text: s, title: cls === "vs-warn" ? _t("Pre-standard QUIC version") : null });
+  }
+  function quicBox(q, key) {
+    const g = el("div", { class: "kv-grid" });
+    g.appendChild(boolCell(_t("Handshake"), !!q.handshake, { good: true, tip: _t("A QUIC v1 handshake with TLS 1.3 completed") }));
+    g.appendChild(textCell("ALPN", q.alpn, "mono"));
+    g.appendChild(boolCell("Retry", !!q.retry, { good: null, tip: _t("The server asked for address validation with a Retry packet") }));
+    const kv = kvList();
+    kv.add(_t("Versions"), isArr(q.versions) ? el("span", { class: "pill-row" }, q.versions.map(quicVerPill)) : null, null,
+      _t("Versions listed in the server's Version Negotiation packet"));
+    const out = [g, kv];
+    const tp = q.transportParameters && typeof q.transportParameters === "object" ? Object.keys(q.transportParameters) : [];
+    if (tp.length) {
+      out.push(el("h5", { class: "mini-h", text: _t("Transport parameters") }));
+      out.push(dataTable({
+        key: key + ":quictp", rows: tp,
+        cols: [{ h: _t("Parameter"), get: (k) => k }, { h: _t("Value"), get: (k) => String(q.transportParameters[k]) }],
+        row: (k) => el("tr", null, td(k, "mono nowrap"), td(String(q.transportParameters[k]), "mono")),
+      }));
+    }
+    if (q.error) out.push(el("p", { class: "error", text: _t("QUIC error: {err}", { err: q.error }) }));
+    return sub("QUIC", null, out);
   }
 
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
@@ -1297,7 +1357,7 @@
       dataset: { key: svcKey(s), filter: [s.target, s.host, s.ip, s.port, s.protocol, s.service, s.tlsVersion, s.grade].join(" ").toLowerCase() },
     });
     d.open = defaultOpen;
-    const hostport = (s.host || s.target || "?") + ":" + s.port;
+    const hostport = (s.host || s.target || "?") + ":" + s.port + (UDP_PROTOS.has(s.protocol) ? "/udp" : "");
     const meta = [];
     if (s.protocol === "tls" || (s.tls && PROTO_NAMES[s.protocol])) {
       if (s.protocol !== "tls") meta.push(protoPill(s.protocol));
@@ -1326,6 +1386,17 @@
       }
     } else {
       meta.push(el("span", { text: _v("proto", s.protocol || "unknown") }));
+    }
+    if (s.quic) {
+      if (s.quic.alpn) meta.push(el("span", { class: "mono", text: s.quic.alpn, title: "ALPN" }));
+      if ((s.quic.versions || []).some((v) => /draft|google|gquic/i.test(v))) meta.push(el("span", { class: "vstat vs-warn", text: _t("pre-standard QUIC"), title: _t("Pre-standard QUIC version") }));
+      if (s.quic.retry) meta.push(el("span", { class: "tag tag-active", text: "Retry", title: _t("The server asked for address validation with a Retry packet") }));
+    }
+    if (s.wireguard) {
+      if (s.wireguard.state) meta.push(wgStatePill(s.wireguard.state));
+      if (s.wireguard.authenticated) meta.push(s.wireguard.psk
+        ? el("span", { class: "vstat vs-ok", text: "PSK", title: _t("yes — post-quantum mitigation") })
+        : el("span", { class: "vstat vs-warn", text: _t("no PSK"), title: _t("A preshared key is WireGuard's only protection against a future quantum computer") }));
     }
     if (s.openvpn && s.openvpn.responded) meta.push(el("span", { class: "vstat vs-warn", text: _t("no tls-auth / tls-crypt"), title: _t("yes — control channel not HMAC-protected") }));
     if (s.snmp) {
@@ -1374,6 +1445,8 @@
       if (s.kerberos) body.appendChild(krbBox(s.kerberos, key));
       if (s.snmp) body.appendChild(snmpBox(s.snmp));
       if (s.openvpn) body.appendChild(ovpnBox(s.openvpn));
+      if (s.wireguard) body.appendChild(wgBox(s.wireguard));
+      if (s.quic) body.appendChild(quicBox(s.quic, key));
       if (s.tls && isArr(s.tls.vulnerabilities)) {
         const vs = s.tls.vulnerabilities;
         const nInc = vs.filter((v) => v.status === "inconclusive").length;
@@ -1495,6 +1568,7 @@
     (s.findings || []).some((f) => f.category === "chain" && /^(missing intermediate|incomplete|saknat? mellancertifikat|ofullständig)/i.test(f.title || ""));
   const hasSev = (findings, sev) => (findings || []).some((f) => (f.severity || "info") === sev);
   const expirySoon = (findings) => (findings || []).some((f) => f.category === "expiry" && (f.severity === "medium" || f.severity === "high"));
+  const PROTO_TILE = { quic: "QUIC / HTTP/3" };
   function tileDefs(r) {
     const svcs = r.services || [], files = r.files || [], mail = r.mail || [];
     const S = r.stats || computeStats(r);
@@ -1507,7 +1581,7 @@
       for (const p of Object.keys(PROTO_NAMES)) {
         const n = byP[p] || 0;
         known += n;
-        if (n) add({ id: "proto:" + p, n, label: PROTO_NAMES[p], raw: true, tip: () => _n("{n} service detected as {p}", "{n} services detected as {p}", n, { p: PROTO_NAMES[p] }), svc: (s) => s.protocol === p });
+        if (n) add({ id: "proto:" + p, n, label: PROTO_TILE[p] || PROTO_NAMES[p], raw: true, tip: () => _n("{n} service detected as {p}", "{n} services detected as {p}", n, { p: PROTO_NAMES[p] }), svc: (s) => s.protocol === p });
       }
       const other = svcs.length - known;
       if (other) add({ id: "proto:other", n: other, label: N_("closed / other"), tip: N_("Closed or disabled ports, errors or unknown protocols"), svc: (s) => !PROTO_NAMES[s.protocol] });
@@ -1533,6 +1607,11 @@
         const pr = (s) => !!s.openvpn && !!s.openvpn.responded;
         const n = svcs.filter(pr).length;
         add({ id: "ovpn-noauth", n, label: N_("OpenVPN without tls-auth/tls-crypt"), tip: N_("OpenVPN servers answering unauthenticated control-channel packets"), cls: n ? "stat-warn" : "stat-good", svc: pr });
+      }
+      if (svcs.some((s) => s.wireguard && s.wireguard.authenticated)) {
+        const pr = (s) => !!s.wireguard && !!s.wireguard.authenticated && !s.wireguard.psk;
+        const n = svcs.filter(pr).length;
+        add({ id: "wg-nopsk", n, label: N_("WireGuard without PSK"), tip: N_("WireGuard peers verified without a preshared key (no post-quantum protection)"), cls: n ? "stat-warn" : "stat-good", svc: pr });
       }
       if (svcs.some((s) => s.kerberos)) {
         const wk = (s) => krbWeak(s.kerberos), ar = (s) => !!s.kerberos && s.kerberos.preauthRequired === false;
@@ -1563,8 +1642,8 @@
         add({ id: "missing-int", n, label: N_("missing intermediates"), tip: N_("TLS services that do not send their intermediate certificate(s)"), cls: n ? "stat-warn" : "stat-good", svc: missingInt });
       }
       const pq = typeof S.pqKeyExchange === "number" ? S.pqKeyExchange : 0;
-      const kexSvcs = svcs.filter((s) => s.tls || s.ssh || s.ike).length;
-      if (kexSvcs) add({ id: "pq", n: pq, shown: () => fmtNum(pq) + "/" + fmtNum(kexSvcs), label: N_("PQ key exchange"), tip: N_("TLS / SSH / IKE services offering a hybrid or post-quantum key exchange"), cls: pq ? "stat-good" : "stat-warn", svc: (s) => !!s.quantum && PQ_OK(s.quantum.keyExchange) });
+      const kexSvcs = svcs.filter((s) => !!s.quantum && !!s.quantum.keyExchange).length;
+      if (kexSvcs) add({ id: "pq", n: pq, shown: () => fmtNum(pq) + "/" + fmtNum(kexSvcs), label: N_("PQ key exchange"), tip: N_("Services (TLS, SSH, IKE, QUIC, WireGuard) offering a hybrid or post-quantum key exchange"), cls: pq ? "stat-good" : "stat-warn", svc: (s) => !!s.quantum && PQ_OK(s.quantum.keyExchange) });
       if (tls) {
         const vs = svcs.filter((s) => vulnCount(s) > 0).length;
         const names = Object.keys(S.vulnerable || {}).map((k) => k + ": " + S.vulnerable[k]).join(", ");
@@ -2055,8 +2134,8 @@
   const FIELDS = ["targets", "ports", "protocol", "starttls", "sni", "mode", "timeout", "concurrency", "expiry-warn", "expiry-crit", "safe",
     "files-expiry-warn", "files-expiry-crit", "no-cache", "files-no-cache",
     "check-tls", "check-ssh", "check-rdp", "check-ike", "check-dns", "check-mail", "check-smb", "check-kerberos",
-    "check-snmp", "check-openvpn", "krb-realm", "krb-user", "aia", "snmp-communities"];
-  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn"];
+    "check-snmp", "check-openvpn", "check-wireguard", "check-quic", "quic-443", "krb-realm", "krb-user", "aia", "snmp-communities"];
+  const CHECKS = ["tls", "ssh", "rdp", "ike", "dns", "mail", "smb", "kerberos", "snmp", "openvpn", "wireguard", "quic"];
   const fieldVal = (n) => (n.type === "checkbox" ? (n.checked ? "1" : "0") : n.value);
   function saveField(f) { const n = $(f); if (n) store("form." + f, fieldVal(n)); }
   for (const f of FIELDS) {
@@ -2141,6 +2220,11 @@
     if (!$("aia").checked) body.noAia = true;
     const comms = $("snmp-communities").value.split(",").map((x) => x.trim()).filter(Boolean);
     if (comms.length) body.snmpCommunities = comms;
+    if ($("quic-443").checked) body.quic = true;
+    // the WireGuard client config holds a private key: sent for this scan
+    // only and deliberately not kept in localStorage (not in FIELDS)
+    const wg = $("wg-config").value.trim();
+    if (wg) body.wgConfig = wg;
     scanBtn.disabled = true;
     say(scanStatus, "Starting…");
     scanJob.error(null);
