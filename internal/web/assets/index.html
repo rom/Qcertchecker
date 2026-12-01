@@ -26,6 +26,7 @@
     <button type="button" class="tab active" data-view="scan" role="tab" aria-selected="true" title="Scan TLS / SSH services">Scan services</button>
     <button type="button" class="tab" data-view="files" role="tab" aria-selected="false" title="Analyse certificate, CSR and key files">Check files</button>
     <button type="button" class="tab" data-view="history" role="tab" aria-selected="false" title="Previous scans and file checks">History</button>
+    <button type="button" class="tab" data-view="cache" role="tab" aria-selected="false" title="Certificates and host keys recorded between checks">Cache</button>
     <button type="button" class="tab" data-view="reference" role="tab" aria-selected="false" title="Legend, grades and post-quantum background">Reference</button>
   </nav>
 
@@ -36,12 +37,18 @@
         <h2>New scan</h2>
         <form id="scan-form" autocomplete="off">
           <label for="targets">Targets</label>
-          <textarea id="targets" rows="5" required title="One target per line or comma separated: host, host:port, IP, CIDR" placeholder="example.com&#10;example.com:8443&#10;ssh.example.org:22&#10;10.0.0.0/30&#10;smtp.example.com:587"></textarea>
-          <p class="hint">One per line or comma separated: host, host:port, IPv4/IPv6, CIDR.</p>
+          <textarea id="targets" rows="5" required title="One target per line or comma separated: host, host:port, IP, CIDR, mx:domain, ike://host, dnssec:zone[@resolver]" placeholder="example.com&#10;ssh.example.org:22&#10;10.0.0.0/30&#10;mx:example.com&#10;ike://vpn.example.com&#10;dnssec:example.com"></textarea>
+          <p class="hint">One per line or comma separated: host, host:port, IPv4/IPv6, CIDR. Special forms:</p>
+          <ul class="hint target-forms">
+            <li><code>mx:example.com</code> — the domain's mail servers on port 25 with STARTTLS, plus MTA-STS / TLS-RPT</li>
+            <li><code>ike://vpn.example.com</code> — IKE / IPsec on UDP 500 + 4500</li>
+            <li><code>dnssec:example.com</code> — DNSSEC zone check via the system resolver; <code>dnssec:example.com@9.9.9.9</code> via a given resolver</li>
+            <li><code>ns1.example.com:53</code> — DNS server checks</li>
+          </ul>
 
           <label for="ports">Ports</label>
-          <input id="ports" type="text" placeholder="443,22" title="Ports to probe for targets without an explicit port">
-          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports</p>
+          <input id="ports" type="text" placeholder="443,22" title="Ports to probe for targets without an explicit port: a list, 'common' or 'tls'">
+          <p class="hint">blank = 22,443 · 'common' = common TLS/SSH ports · 'tls' = TLS/STARTTLS/SSH ports (~45) · 'all' = every known port including UDP 500/4500 and 53</p>
 
           <div class="grid2">
             <div>
@@ -54,16 +61,21 @@
             </div>
             <div>
               <label for="starttls">STARTTLS</label>
-              <select id="starttls" title="Upgrade a plaintext protocol to TLS before the handshake; auto infers from the port (25/587 smtp, 143 imap, 110 pop3, 21 ftp, 5222 xmpp, 389 ldap, 5432 postgres)">
+              <select id="starttls" title="Upgrade a plaintext protocol to TLS before the handshake; auto infers from the port (25/587 smtp, 143 imap, 110 pop3, 21 ftp, 5222 xmpp, 5269 xmpp-server, 389 ldap, 5432 postgres, 3306 mysql, 119 nntp, 4190 sieve, 3389 rdp)">
                 <option value="auto">auto (by port)</option>
                 <option value="none">none (direct TLS)</option>
                 <option value="smtp">SMTP</option>
                 <option value="imap">IMAP</option>
                 <option value="pop3">POP3</option>
                 <option value="ftp">FTP</option>
-                <option value="xmpp">XMPP</option>
+                <option value="xmpp">XMPP (client)</option>
+                <option value="xmpp-server">XMPP (server)</option>
                 <option value="ldap">LDAP</option>
                 <option value="postgres">PostgreSQL</option>
+                <option value="mysql">MySQL</option>
+                <option value="nntp">NNTP</option>
+                <option value="sieve">ManageSieve</option>
+                <option value="rdp">RDP</option>
               </select>
             </div>
           </div>
@@ -72,20 +84,65 @@
           <input id="sni" type="text" placeholder="(target host name)" title="Server name to send in the TLS SNI extension; blank = target host name">
           <p class="hint">Useful when scanning by IP address.</p>
 
+          <label for="mode">Mode</label>
+          <select id="mode" title="full = enumerate every cipher suite and group; quick = protocols, groups and certificates only">
+            <option value="full">full</option>
+            <option value="quick">quick</option>
+          </select>
+          <p class="hint" id="mode-hint">full = enumerate every cipher suite &amp; group; quick = protocols, groups, certificates only.</p>
+
           <div class="grid2">
             <div>
-              <label for="mode">Mode</label>
-              <select id="mode" title="full = enumerate every cipher suite and group; quick = protocols, groups and certificates only">
-                <option value="full">full</option>
-                <option value="quick">quick</option>
-              </select>
+              <label for="concurrency">Parallel scans</label>
+              <input id="concurrency" type="number" min="1" max="256" value="8" title="How many host:port endpoints are scanned at the same time (1–256). Higher is faster for many targets but puts more load on the network and the servers.">
             </div>
             <div>
               <label for="timeout">Timeout (s)</label>
               <input id="timeout" type="number" min="1" max="120" value="8" title="Per-connection timeout in seconds">
             </div>
           </div>
-          <p class="hint" id="mode-hint">full = enumerate every cipher suite &amp; group; quick = protocols, groups, certificates only.</p>
+          <p class="hint">Parallel scans = endpoints (host:port) scanned at the same time.</p>
+
+          <fieldset class="fset">
+            <legend>Certificate expiry limits</legend>
+            <div class="grid2">
+              <div>
+                <label for="expiry-warn">Warning (days)</label>
+                <input id="expiry-warn" type="number" min="0" max="3650" value="30" aria-label="Certificate expiry warning (days)" title="Soft limit: certificates expiring within this many days get a warning finding">
+              </div>
+              <div>
+                <label for="expiry-crit">Critical (days)</label>
+                <input id="expiry-crit" type="number" min="0" max="3650" value="7" aria-label="Certificate expiry critical limit (days)" title="Hard limit: certificates expiring within this many days get a serious finding; must not exceed the warning limit">
+              </div>
+            </div>
+            <p class="hint field-error hidden" id="expiry-msg" role="alert"></p>
+            <p class="hint">Soft limit (warning) and hard limit (critical); expired certificates are always critical.</p>
+          </fieldset>
+
+          <fieldset class="fset checks">
+            <legend>Checks</legend>
+            <div class="check-grid">
+              <label class="check" for="check-tls"><input id="check-tls" type="checkbox" value="tls" checked><span>TLS</span></label>
+              <label class="check" for="check-ssh"><input id="check-ssh" type="checkbox" value="ssh" checked><span>SSH</span></label>
+              <label class="check" for="check-rdp"><input id="check-rdp" type="checkbox" value="rdp" checked><span>RDP</span></label>
+              <label class="check" for="check-ike"><input id="check-ike" type="checkbox" value="ike" checked><span>IKE / IPsec</span></label>
+              <label class="check" for="check-dns"><input id="check-dns" type="checkbox" value="dns" checked><span>DNS / DNSSEC</span></label>
+              <label class="check" for="check-mail"><input id="check-mail" type="checkbox" value="mail" checked><span>Mail policy (MTA-STS)</span></label>
+            </div>
+            <p class="hint">Disabled services are skipped (their ports report “disabled”).</p>
+          </fieldset>
+
+          <label class="check" for="safe">
+            <input id="safe" type="checkbox" title="Do not send malformed handshake messages">
+            <span>Skip intrusive vulnerability probes</span>
+          </label>
+          <p class="hint">Heartbleed, CCS injection and ROBOT send malformed messages; when skipped they are reported as “not tested”.</p>
+
+          <label class="check" for="no-cache">
+            <input id="no-cache" type="checkbox" title="Compare with the certificate cache but do not record this scan">
+            <span>Don't record in certificate cache</span>
+          </label>
+          <p class="hint">Use for one-off or test scans; nothing seen is stored (see the Cache tab).</p>
 
           <div class="btn-row">
             <button type="submit" id="scan-btn" class="primary" title="Start the scan">Start scan</button>
@@ -130,6 +187,26 @@
           <label for="pem" class="mt">Paste PEM / SSH key text</label>
           <textarea id="pem" rows="8" placeholder="-----BEGIN CERTIFICATE-----&#10;MIID...&#10;-----END CERTIFICATE-----&#10;&#10;ssh-ed25519 AAAAC3Nza... user@host" title="Paste one or more PEM blocks, OpenSSH public keys, known_hosts or authorized_keys lines"></textarea>
           <p class="hint">PEM blocks, OpenSSH public keys / certificates, known_hosts and authorized_keys lines.</p>
+
+          <fieldset class="fset">
+            <legend>Certificate expiry limits</legend>
+            <div class="grid2">
+              <div>
+                <label for="files-expiry-warn">Warning (days)</label>
+                <input id="files-expiry-warn" type="number" min="0" max="3650" value="30" aria-label="Certificate expiry warning (days)" title="Soft limit: certificates expiring within this many days get a warning finding">
+              </div>
+              <div>
+                <label for="files-expiry-crit">Critical (days)</label>
+                <input id="files-expiry-crit" type="number" min="0" max="3650" value="7" aria-label="Certificate expiry critical limit (days)" title="Hard limit: certificates expiring within this many days get a serious finding; must not exceed the warning limit">
+              </div>
+            </div>
+            <p class="hint field-error hidden" id="files-expiry-msg" role="alert"></p>
+          </fieldset>
+          <label class="check" for="files-no-cache">
+            <input id="files-no-cache" type="checkbox" title="Do not store these certificates / keys in the certificate cache">
+            <span>Don't record in certificate cache</span>
+          </label>
+          <p class="hint">Private keys are never cached.</p>
           <button type="submit" id="files-btn" class="primary">Analyse</button>
           <span id="files-status" class="status" role="status" aria-live="polite"></span>
         </form>
@@ -151,7 +228,7 @@
           <h2>History</h2>
           <button type="button" id="history-refresh" class="link-btn" title="Reload the history list">refresh</button>
         </div>
-        <ul id="history-list" class="history-list"><li class="empty">Loading…</li></ul>
+        <div id="history-list" class="history-list"><p class="empty">Loading…</p></div>
       </section>
       <section class="panel results-panel" aria-label="History result">
         <div class="results-head">
@@ -163,20 +240,143 @@
       </section>
     </div>
 
+    <!-- ============ Cache ============ -->
+    <div id="view-cache" class="view layout hidden" role="tabpanel">
+      <section class="panel form-panel" aria-label="Certificate cache settings">
+        <div class="results-head">
+          <h2>Certificate cache</h2>
+          <button type="button" id="cache-refresh" class="link-btn" title="Reload the cache">refresh</button>
+        </div>
+        <p class="hint">Every certificate and SSH host key seen by a scan or file check is recorded, so the next check can report what changed.</p>
+        <div id="cache-info"></div>
+
+        <h3>Exclusions</h3>
+        <ul id="cache-excludes" class="pattern-list"></ul>
+        <form id="cache-exclude-form" class="inline-form" autocomplete="off">
+          <label for="cache-exclude-input" class="sr-only">Exclusion pattern</label>
+          <input id="cache-exclude-input" type="text" placeholder="*.internal.example.com" title="Pattern of certificates / keys that should never be recorded">
+          <button type="submit" id="cache-exclude-btn" class="small-btn">Add exclusion</button>
+        </form>
+        <details class="pattern-help">
+          <summary>Pattern syntax</summary>
+          <p>Case-insensitive glob (<code>*</code> any characters, <code>?</code> one character), matched against the cache key (<code>host:port#tls:EC</code>), the location (<code>host:port</code>, host or file name), the subject / CN, any SAN, or a SHA-256 fingerprint prefix (at least 8 hex digits).</p>
+          <p>Prefixes restrict the field: <code>cn=</code>, <code>san=</code>, <code>fp=</code>, <code>host=</code>, <code>key=</code>.</p>
+          <p>Examples: <code>*.internal.example.com</code> · <code>10.0.0.5:8443</code> · <code>fp=AB12CD34</code> · <code>cn=test*</code></p>
+          <p>Excluding also drops the matching entries.</p>
+        </details>
+
+        <h3>Bulk actions</h3>
+        <form id="cache-drop-form" class="inline-form" autocomplete="off">
+          <label for="cache-drop-input" class="sr-only">Drop entries matching pattern</label>
+          <input id="cache-drop-input" type="text" placeholder="pattern, e.g. host=old.example.net" title="Drop every entry matching this pattern (they are re-recorded at the next check)">
+          <button type="submit" id="cache-drop-btn" class="small-btn">Drop matching</button>
+        </form>
+        <button type="button" id="cache-clear-btn" class="secondary danger" title="Delete every entry and its history">Clear cache</button>
+        <span id="cache-status2" class="status" role="status" aria-live="polite"></span>
+      </section>
+      <section class="panel results-panel" aria-label="Cache entries">
+        <div class="results-head">
+          <h2>Entries <span id="cache-count" class="cnt-h"></span></h2>
+        </div>
+        <span id="cache-status" class="status" aria-live="polite"></span>
+        <div class="toolbar">
+          <input id="cache-filter" type="search" placeholder="Filter by key, host, subject, SAN, fingerprint…" aria-label="Filter cache entries">
+        </div>
+        <div id="cache-entries" class="results"><p class="empty">Loading…</p></div>
+      </section>
+    </div>
+
     <!-- ============ Reference ============ -->
     <div id="view-reference" class="view hidden" role="tabpanel">
       <div class="ref-grid">
         <section class="panel">
           <h2>Grades</h2>
+          <p>Grades follow the SSL Labs model: the worst finding sets a starting point, then hard caps apply.</p>
           <table class="tbl ref-tbl">
             <tbody>
-              <tr><td><span class="grade grade-Aplus">A+</span></td><td>No issues and a post-quantum (hybrid) key exchange is offered.</td></tr>
+              <tr><td><span class="grade grade-Aplus">A+</span></td><td>No issues, a post-quantum (hybrid) key exchange is offered and, for HTTPS, HSTS with max-age ≥ 180 days.</td></tr>
               <tr><td><span class="grade grade-A">A</span></td><td>No issues beyond informational notes.</td></tr>
-              <tr><td><span class="grade grade-B">B</span></td><td>Worst finding is <span class="sev sev-medium">medium</span>.</td></tr>
-              <tr><td><span class="grade grade-C">C</span></td><td>Worst finding is <span class="sev sev-high">high</span>.</td></tr>
-              <tr><td><span class="grade grade-F">F</span></td><td>At least one <span class="sev sev-critical">critical</span> finding (e.g. expired or untrusted certificate, SSLv2/v3, broken ciphers).</td></tr>
+              <tr><td><span class="grade grade-Aminus">A-</span></td><td>Otherwise A, but capped: no TLS 1.3, or HTTPS without HSTS.</td></tr>
+              <tr><td><span class="grade grade-B">B</span></td><td>TLS 1.0 / 1.1 enabled, suites without forward secrecy or without AEAD, DH parameters &lt; 2048 bits, incomplete certificate chain; or the worst finding is <span class="sev sev-medium">medium</span>.</td></tr>
+              <tr><td><span class="grade grade-C">C</span></td><td>POODLE (SSLv3), no TLS 1.2, TLS compression (CRIME), RC4 or 64-bit block ciphers (3DES) with TLS 1.1+; or the worst finding is <span class="sev sev-high">high</span>.</td></tr>
+              <tr><td><span class="grade grade-F">F</span></td><td>SSLv2, Heartbleed, CCS injection, ROBOT, DROWN, export / NULL / anonymous suites, keys or DH groups &lt; 1024 bits, an expired certificate, or any other <span class="sev sev-critical">critical</span> finding.</td></tr>
+              <tr><td><span class="grade grade-T">T</span></td><td>Certificate chain is not trusted (unknown CA, self-signed). Shown with the grade the service would get if trusted, e.g. <em>T (A if trusted)</em>.</td></tr>
+              <tr><td><span class="grade grade-M">M</span></td><td>Certificate name mismatch: the leaf does not cover the scanned host name. Also shown with the grade it would otherwise get.</td></tr>
             </tbody>
           </table>
+        </section>
+
+        <section class="panel">
+          <h2>Vulnerability checks</h2>
+          <p><span class="tag tag-active">active</span> checks send probes (Heartbleed, CCS injection and ROBOT send malformed messages and can be skipped with <em>Skip intrusive vulnerability probes</em>); <span class="tag tag-derived">derived</span> checks are concluded from the protocol and cipher scan.</p>
+          <p class="legend-row">
+            <span class="vstat vs-bad">vulnerable</span>
+            <span class="vstat vs-ok">not vulnerable</span>
+            <span class="vstat vs-warn">inconclusive</span>
+            <span class="vstat vs-na">not tested</span>
+          </p>
+          <ul class="vuln-list">
+            <li><strong>Heartbleed</strong> (CVE-2014-0160): OpenSSL heartbeat over-read leaks server memory, including private keys.</li>
+            <li><strong>CCS injection</strong> (CVE-2014-0224): early ChangeCipherSpec lets a man-in-the-middle force weak keys.</li>
+            <li><strong>ROBOT</strong>: Bleichenbacher padding oracle on RSA key exchange; decrypts or signs with the server key.</li>
+            <li><strong>POODLE (SSLv3)</strong> (CVE-2014-3566): CBC padding oracle in SSLv3 recovers plaintext such as cookies.</li>
+            <li><strong>BEAST</strong> (CVE-2011-3389): chosen-plaintext attack on CBC suites in TLS 1.0 and older.</li>
+            <li><strong>CRIME</strong> (CVE-2012-4929): TLS-level compression leaks secrets through compressed lengths.</li>
+            <li><strong>BREACH</strong> (CVE-2013-3587): the same idea against HTTP compression of responses that reflect input.</li>
+            <li><strong>FREAK</strong> (CVE-2015-0204): export-grade RSA suites allow forcing 512-bit RSA.</li>
+            <li><strong>Logjam</strong> (CVE-2015-4000): export / small DH groups (≤ 1024 bits) can be broken or downgraded.</li>
+            <li><strong>DROWN</strong> (CVE-2016-0800): SSLv2 on any server sharing the key breaks TLS sessions.</li>
+            <li><strong>Sweet32</strong> (CVE-2016-2183): birthday attacks on 64-bit block ciphers (3DES, Blowfish) in long sessions.</li>
+            <li><strong>RC4</strong> (CVE-2013-2566, CVE-2015-2808): statistical biases recover plaintext; prohibited by RFC 7465.</li>
+            <li><strong>LUCKY13</strong> (CVE-2013-0169): timing side channel against CBC MAC-then-encrypt suites.</li>
+            <li><strong>Raccoon</strong> (CVE-2020-1968): timing attack on reused (static) finite-field DH secrets in TLS ≤ 1.2.</li>
+            <li><strong>Ticketbleed</strong> (CVE-2016-9244): F5 session-ticket memory leak; <em>not tested</em>.</li>
+            <li><strong>Insecure renegotiation</strong> (CVE-2009-3555): no RFC 5746 secure renegotiation lets an attacker prefix requests.</li>
+            <li><strong>Missing TLS_FALLBACK_SCSV</strong> (RFC 7507): no protection against protocol downgrade by fallback.</li>
+            <li><strong>TLS version intolerance</strong>: the server fails on ClientHellos offering a newer version instead of negotiating down.</li>
+            <li><strong>GREASE / extension intolerance</strong>: the server rejects unknown values (RFC 8701), which breaks future extensions.</li>
+            <li><strong>Terrapin</strong> (CVE-2023-48795, SSH): prefix truncation with ChaCha20-Poly1305 or CBC-EtM unless strict KEX is enabled.</li>
+          </ul>
+        </section>
+
+        <section class="panel">
+          <h2>RDP, IKE / IPsec, DNS</h2>
+          <h3>RDP</h3>
+          <ul>
+            <li><strong>Standard RDP security</strong> uses RC4 without server authentication, so a man-in-the-middle can read and alter the session. Accept only TLS-based security.</li>
+            <li><strong>NLA (CredSSP)</strong> should be required: users authenticate before a session is created, which removes pre-authentication attack surface such as <strong>BlueKeep</strong> (CVE-2019-0708).</li>
+            <li>RDP over TLS is graded like any TLS service (protocols, ciphers, certificate).</li>
+          </ul>
+          <h3>IKE / IPsec</h3>
+          <ul>
+            <li><strong>IKEv1</strong> is deprecated (RFC 9395); use IKEv2 only.</li>
+            <li><strong>Aggressive mode with PSK</strong> sends a hash an attacker can crack offline to recover the pre-shared key.</li>
+            <li>Avoid DES, 3DES, MD5, SHA-1 and DH groups 1, 2, 5, 22, 23, 24. Prefer AES-GCM, SHA-2 PRFs and groups 19, 20 or 31.</li>
+            <li>Post-quantum: ML-KEM as an additional key exchange (RFC 9370, with the RFC 9242 intermediate exchange).</li>
+          </ul>
+          <h3>DNS / DNSSEC</h3>
+          <ul>
+            <li><strong>Open resolvers</strong> answer recursive queries for anyone and are abused for amplification DDoS.</li>
+            <li>Algorithms (RFC 8624): RSAMD5, DSA and ECC-GOST must not be used; RSASHA1 is not recommended; prefer <code>ECDSAP256SHA256</code> (13) or <code>ED25519</code> (15). DS records with SHA-1 digests are not recommended.</li>
+            <li>NSEC allows zone walking; with NSEC3, RFC 9276 asks for 0 extra iterations and an empty salt.</li>
+            <li>RRSIG expiry uses the same soft / hard limits as certificates.</li>
+            <li>DNSSEC has no post-quantum algorithms yet; every DNSKEY is quantum-vulnerable.</li>
+          </ul>
+        </section>
+
+        <section class="panel">
+          <h2>Certificate cache &amp; change detection</h2>
+          <p>Each certificate and SSH host key seen is recorded under a cache key such as <code>host:port#tls:EC</code> (one per endpoint and key type). The next check compares against it:</p>
+          <table class="tbl ref-tbl">
+            <tbody>
+              <tr><td><span class="badge chg ch-new">new</span></td><td>First time this endpoint / key type is seen.</td></tr>
+              <tr><td><span class="badge chg ch-ok">unchanged</span></td><td>Same certificate as at the previous check.</td></tr>
+              <tr><td><span class="badge chg ch-warn">renewed</span></td><td>Changed, but a normal renewal: same subject, issuer and names, only new validity / serial (and possibly a new key).</td></tr>
+              <tr><td><span class="badge chg ch-bad">changed</span></td><td>Identity changed: different subject or issuer, names removed, a new public key without renewal, or different SSH principals. Investigate — this can mean a misconfiguration or interception.</td></tr>
+              <tr><td><span class="badge chg ch-na">excluded</span></td><td>Matches an exclusion pattern; not recorded or compared.</td></tr>
+            </tbody>
+          </table>
+          <p>Changes appear as findings of category <em>change</em>. In the Cache tab, <strong>Drop</strong> forgets an entry (it is re-recorded as <em>new</em> at the next check) while <strong>Exclude</strong> stops recording matching certificates for good and drops existing entries. The previous versions of each entry are kept as history. <strong>Private keys are never cached</strong>; only certificates, public keys and SSH host keys are.</p>
         </section>
 
         <section class="panel">
@@ -218,6 +418,14 @@
           </ul>
           <h3>Authentication</h3>
           <p>Signatures only need to resist a quantum computer at the moment of the connection, so migrating certificates is less urgent. Post-quantum signature schemes are <strong>ML-DSA</strong> (FIPS 204, Dilithium), <strong>SLH-DSA</strong> (FIPS 205, SPHINCS+) and <strong>composite</strong> certificates that pair ML-DSA with RSA or ECDSA. Public WebPKI support is still emerging; private PKIs can adopt them sooner.</p>
+          <h3>Lattice cryptanalysis note (CIRG, 30 Nov 2026)</h3>
+          <p>The Cryptography Incident Review Group statement of 30 November 2026 (<a href="https://cirg.org/statements/1" target="_blank" rel="noopener noreferrer">cirg.org/statements/1</a>) assesses a new quasi-polynomial <em>quantum</em> attack on module lattices: it is asymptotic (“galactic”) and not practical against the standardised ML-KEM / ML-DSA parameter sets. Recommendations:</p>
+          <ul>
+            <li>Continue the post-quantum transition; do not pause it.</li>
+            <li>Choose the highest security level available: <code>ML-KEM-1024</code>, <code>ML-DSA-87</code>.</li>
+            <li>Prefer hybrids that combine different mathematical foundations, e.g. <code>X25519MLKEM768</code>, <code>SecP384r1MLKEM1024</code>, composite signatures or hash-based <strong>SLH-DSA</strong>.</li>
+          </ul>
+          <p>qcertchecker reports these recommendations as <span class="sev sev-info">info</span> findings.</p>
         </section>
 
         <section class="panel">
@@ -235,6 +443,7 @@
             <li>RSA ≥ 2048 bits (3072 for long-lived keys); ECDSA P-256/P-384 or Ed25519.</li>
             <li>Signatures with SHA-256 or better; SHA-1 and MD5 signatures are rejected by clients.</li>
             <li>Public TLS certificates are limited to 398 days today and are shrinking (200 days from March 2026, 47 days by 2029).</li>
+            <li>Expiry limits: certificates expiring within the <em>warning</em> (soft) limit, default 30 days, get a warning finding; within the <em>critical</em> (hard) limit, default 7 days, a serious one; expired certificates are always critical. Both limits can be set per scan or file check.</li>
             <li>Serve the full chain (leaf + intermediates, not the root) and make sure the leaf covers the host name in its SANs.</li>
           </ul>
           <h3>SSH</h3>

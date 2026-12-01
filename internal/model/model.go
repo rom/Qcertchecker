@@ -5,6 +5,7 @@ package model
 
 import (
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -171,6 +172,33 @@ type CertInfo struct {
 
 	PEM      string    `json:"pem,omitempty"`
 	Findings []Finding `json:"findings,omitempty"`
+
+	// Change is the comparison with the certificate cache (nil when the
+	// cache is disabled).
+	Change *CertChange `json:"change,omitempty"`
+}
+
+// Certificate cache statuses.
+const (
+	ChangeNew       = "new"
+	ChangeUnchanged = "unchanged"
+	ChangeChanged   = "changed"
+	ChangeExcluded  = "excluded"
+)
+
+// CertChange describes how a certificate compares with its cached copy.
+type CertChange struct {
+	Status    string     `json:"status"`             // new / unchanged / changed / excluded
+	CacheKey  string     `json:"cacheKey,omitempty"` // e.g. "example.com:443#chain:ECDSA"
+	FirstSeen *time.Time `json:"firstSeen,omitempty"`
+	LastSeen  *time.Time `json:"lastSeen,omitempty"` // previous check
+	// PreviousFingerprint is the cached SHA-256 fingerprint when changed.
+	PreviousFingerprint string `json:"previousFingerprint,omitempty"`
+	// Changes lists each field that differs ("issuer: A → B").
+	Changes []string `json:"changes,omitempty"`
+	// Renewal is true when only validity/serial/key changed (a routine
+	// re-issue of the same identity by the same issuer).
+	Renewal bool `json:"renewal,omitempty"`
 }
 
 // ProtocolSupport records whether one protocol version is accepted.
@@ -232,10 +260,73 @@ type TLSResult struct {
 	Heartbeat     *bool             `json:"heartbeat,omitempty"`
 	OCSPStapled   bool              `json:"ocspStapled,omitempty"`
 
+	// Vulnerabilities lists every known-attack check with its verdict.
+	Vulnerabilities []Vulnerability `json:"vulnerabilities,omitempty"`
+	// Simulations shows what common clients would negotiate.
+	Simulations []ClientSim `json:"simulations,omitempty"`
+	// HTTP holds security-relevant HTTP response headers (HTTPS only).
+	HTTP *HTTPInfo `json:"http,omitempty"`
+
 	Chains        [][]CertInfo `json:"chains,omitempty"` // one per distinct leaf
 	ChainTrusted  *bool        `json:"chainTrusted,omitempty"`
 	ChainError    string       `json:"chainError,omitempty"`
 	HostnameMatch *bool        `json:"hostnameMatch,omitempty"`
+}
+
+// Vulnerability statuses.
+const (
+	VulnVulnerable    = "vulnerable"
+	VulnNotVulnerable = "not vulnerable"
+	VulnInconclusive  = "inconclusive"
+	VulnNotTested     = "not tested"
+)
+
+// Vulnerability is the verdict of one known-attack check.
+type Vulnerability struct {
+	ID       string   `json:"id"`            // short key, e.g. "heartbleed"
+	Name     string   `json:"name"`          // "Heartbleed"
+	CVE      string   `json:"cve,omitempty"` // "CVE-2014-0160"
+	Status   string   `json:"status"`        // see Vuln* constants
+	Severity Severity `json:"severity"`      // severity if vulnerable
+	Active   bool     `json:"active"`        // true when probed, false when derived
+	Detail   string   `json:"detail,omitempty"`
+}
+
+// ClientSim is the result of simulating one client's ClientHello.
+type ClientSim struct {
+	Client   string  `json:"client"`
+	Protocol string  `json:"protocol,omitempty"`
+	Cipher   string  `json:"cipher,omitempty"`
+	Group    string  `json:"group,omitempty"`
+	Quantum  Quantum `json:"quantum,omitempty"` // of the negotiated key exchange
+	Error    string  `json:"error,omitempty"`
+}
+
+// HTTPInfo records HTTP response headers relevant to TLS deployment.
+type HTTPInfo struct {
+	Status          int    `json:"status"`
+	Server          string `json:"server,omitempty"`
+	HSTS            string `json:"hsts,omitempty"`
+	HSTSMaxAge      int64  `json:"hstsMaxAge,omitempty"`
+	HSTSSubdomains  bool   `json:"hstsIncludeSubdomains,omitempty"`
+	HSTSPreload     bool   `json:"hstsPreload,omitempty"`
+	ContentEncoding string `json:"contentEncoding,omitempty"`
+	HPKP            bool   `json:"hpkp,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
+// MailPolicy is the e-mail transport-security policy of a domain (MX
+// targets): MTA-STS (RFC 8461) and TLS-RPT (RFC 8460).
+type MailPolicy struct {
+	Domain       string    `json:"domain"`
+	MX           []string  `json:"mx,omitempty"`
+	MTASTSTXT    string    `json:"mtaStsTxt,omitempty"`
+	MTASTSMode   string    `json:"mtaStsMode,omitempty"` // enforce / testing / none
+	MTASTSMX     []string  `json:"mtaStsMx,omitempty"`
+	MTASTSMaxAge int64     `json:"mtaStsMaxAge,omitempty"`
+	TLSRPT       string    `json:"tlsRpt,omitempty"`
+	Error        string    `json:"error,omitempty"`
+	Findings     []Finding `json:"findings,omitempty"`
 }
 
 // SSHAlgorithm is one algorithm offered by an SSH server.
@@ -264,6 +355,130 @@ type SSHResult struct {
 	FirstKexFollows bool           `json:"firstKexFollows,omitempty"`
 }
 
+// RDPProtocol is one RDP security layer and whether the server accepts it.
+type RDPProtocol struct {
+	Name      string `json:"name"` // "Standard RDP security", "TLS", "CredSSP (NLA)", "RDSTLS", "CredSSP with early user auth"
+	Flag      uint32 `json:"flag"`
+	Supported bool   `json:"supported"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// RDPResult describes an RDP server's security negotiation.
+type RDPResult struct {
+	Protocols []RDPProtocol `json:"protocols"`
+	// NLARequired: the server refuses every protocol except CredSSP.
+	NLARequired bool `json:"nlaRequired"`
+	// StandardSecurity: legacy RDP encryption (RC4, no server auth) accepted.
+	StandardSecurity bool   `json:"standardSecurity"`
+	Error            string `json:"error,omitempty"`
+}
+
+// IKETransform is one IKE transform the server accepted (or refused).
+type IKETransform struct {
+	Type      string  `json:"type"` // "encryption", "prf", "integrity", "dh", "addke"
+	ID        int     `json:"id"`
+	KeyLen    int     `json:"keyLength,omitempty"`
+	Name      string  `json:"name"`
+	Supported bool    `json:"supported"`
+	Strength  string  `json:"strength"`
+	Quantum   Quantum `json:"quantum,omitempty"`
+	Note      string  `json:"note,omitempty"`
+}
+
+// IKEResult describes an IKE/IPsec responder.
+type IKEResult struct {
+	Port int  `json:"port"`
+	NATT bool `json:"natt"` // probed with the RFC 3948 non-ESP marker (UDP 4500)
+
+	IKEv2 bool `json:"ikev2"`
+	// IKEv1MainMode / IKEv1Aggressive: legacy IKEv1 exchanges answered.
+	IKEv1MainMode   bool `json:"ikev1MainMode"`
+	IKEv1Aggressive bool `json:"ikev1Aggressive"`
+	// IKEv1AggressivePSK: aggressive mode with pre-shared keys answered
+	// (the response hash allows offline PSK cracking).
+	IKEv1AggressivePSK bool `json:"ikev1AggressivePsk"`
+
+	Transforms     []IKETransform `json:"transforms,omitempty"`
+	PreferredGroup string         `json:"preferredGroup,omitempty"`
+	CookieRequired bool           `json:"cookieRequired,omitempty"`
+	Fragmentation  bool           `json:"fragmentation,omitempty"`
+	Intermediate   bool           `json:"intermediateExchange,omitempty"` // RFC 9242
+	CertRequests   int            `json:"certRequests,omitempty"`         // CA hashes in CERTREQ
+	VendorIDs      []string       `json:"vendorIds,omitempty"`
+	Error          string         `json:"error,omitempty"`
+}
+
+// DNSKey is one DNSKEY record.
+type DNSKey struct {
+	Tag       uint16  `json:"keyTag"`
+	Flags     uint16  `json:"flags"`
+	Role      string  `json:"role"` // KSK / ZSK
+	Algorithm int     `json:"algorithm"`
+	AlgName   string  `json:"algorithmName"`
+	Bits      int     `json:"bits,omitempty"`
+	Quantum   Quantum `json:"quantum,omitempty"`
+	Strength  string  `json:"strength"`
+}
+
+// DNSDS is one DS record at the parent.
+type DNSDS struct {
+	Tag        uint16 `json:"keyTag"`
+	Algorithm  int    `json:"algorithm"`
+	DigestType int    `json:"digestType"`
+	DigestName string `json:"digestName"`
+	Matches    bool   `json:"matchesDnskey"`
+}
+
+// DNSSig is one RRSIG and its verification result.
+type DNSSig struct {
+	Covers     string    `json:"covers"` // RR type covered
+	Tag        uint16    `json:"keyTag"`
+	Algorithm  int       `json:"algorithm"`
+	Inception  time.Time `json:"inception"`
+	Expiration time.Time `json:"expiration"`
+	DaysLeft   int       `json:"daysLeft"`
+	Valid      *bool     `json:"valid,omitempty"`
+	Error      string    `json:"error,omitempty"`
+}
+
+// DNSNameserver is one authoritative server of a zone.
+type DNSNameserver struct {
+	Name      string `json:"name"`
+	IP        string `json:"ip,omitempty"`
+	UDP       bool   `json:"udp"`
+	TCP       bool   `json:"tcp"`
+	Serial    uint32 `json:"serial,omitempty"`
+	Recursion bool   `json:"recursion,omitempty"` // answers recursive queries
+	Error     string `json:"error,omitempty"`
+}
+
+// DNSResult holds DNS server and/or DNSSEC zone checks.
+type DNSResult struct {
+	// Server checks (a host on port 53).
+	UDP          bool   `json:"udp"`
+	TCP          bool   `json:"tcp"`
+	Recursive    bool   `json:"recursive"`
+	OpenResolver bool   `json:"openResolver"`
+	Validates    *bool  `json:"validatesDnssec,omitempty"`
+	Version      string `json:"version,omitempty"` // version.bind
+	EDNS         bool   `json:"edns"`
+
+	// Zone checks (dnssec:zone targets).
+	Zone        string          `json:"zone,omitempty"`
+	Resolver    string          `json:"resolver,omitempty"`
+	Signed      bool            `json:"signed"`
+	Secure      bool            `json:"secure"` // DS→DNSKEY→RRSIG chain verified
+	Keys        []DNSKey        `json:"keys,omitempty"`
+	DS          []DNSDS         `json:"ds,omitempty"`
+	Signatures  []DNSSig        `json:"signatures,omitempty"`
+	Denial      string          `json:"denial,omitempty"` // NSEC / NSEC3
+	NSEC3Iter   int             `json:"nsec3Iterations,omitempty"`
+	NSEC3Salt   string          `json:"nsec3Salt,omitempty"`
+	NSEC3OptOut bool            `json:"nsec3OptOut,omitempty"`
+	Nameservers []DNSNameserver `json:"nameservers,omitempty"`
+	Error       string          `json:"error,omitempty"`
+}
+
 // QuantumSummary is a plain-language post-quantum readiness verdict.
 type QuantumSummary struct {
 	// KeyExchange: does the service support a PQ/hybrid key exchange
@@ -286,10 +501,27 @@ type ServiceResult struct {
 
 	TLS *TLSResult `json:"tls,omitempty"`
 	SSH *SSHResult `json:"ssh,omitempty"`
+	RDP *RDPResult `json:"rdp,omitempty"`
+	IKE *IKEResult `json:"ike,omitempty"`
+	DNS *DNSResult `json:"dns,omitempty"`
 
-	Quantum  *QuantumSummary `json:"quantum,omitempty"`
-	Grade    string          `json:"grade,omitempty"`
-	Findings []Finding       `json:"findings,omitempty"`
+	// Service is the well-known service name for the port ("https").
+	Service string `json:"service,omitempty"`
+	// TLSVersion is the newest protocol version the service accepts.
+	TLSVersion string `json:"tlsVersion,omitempty"`
+	// CertExpiry/CertDaysLeft describe the earliest-expiring served leaf
+	// certificate (or SSH host certificate).
+	CertExpiry   *time.Time `json:"certExpiry,omitempty"`
+	CertDaysLeft *int       `json:"certDaysLeft,omitempty"`
+
+	Quantum *QuantumSummary `json:"quantum,omitempty"`
+	Grade   string          `json:"grade,omitempty"`
+	// GradeIfTrusted is the grade ignoring trust/name issues when Grade is
+	// "T" (untrusted) or "M" (name mismatch), as SSL Labs reports it.
+	GradeIfTrusted string `json:"gradeIfTrusted,omitempty"`
+	// GradeCaps explains every rule that limited the grade.
+	GradeCaps []string  `json:"gradeCaps,omitempty"`
+	Findings  []Finding `json:"findings,omitempty"`
 
 	Started  time.Time `json:"started"`
 	Duration string    `json:"duration,omitempty"`
@@ -313,6 +545,71 @@ type ScanResult struct {
 	Targets  []string        `json:"targets,omitempty"`
 	Services []ServiceResult `json:"services,omitempty"`
 	Files    []FileResult    `json:"files,omitempty"`
+	Mail     []MailPolicy    `json:"mail,omitempty"`
+	// Stats are aggregate counters, filled by Finalize.
+	Stats *Stats `json:"stats,omitempty"`
+}
+
+// Stats aggregates a run for summaries.
+type Stats struct {
+	Services      int            `json:"services"`
+	ByProtocol    map[string]int `json:"byProtocol"`   // tls / ssh / closed / unknown
+	ByTLSVersion  map[string]int `json:"byTlsVersion"` // services accepting each version
+	ByBestTLS     map[string]int `json:"byBestTls"`    // services whose newest version is X
+	ByGrade       map[string]int `json:"byGrade"`
+	BySeverity    map[string]int `json:"bySeverity"` // findings, all sources
+	PQKeyExchange int            `json:"pqKeyExchange"`
+	Vulnerable    map[string]int `json:"vulnerable"` // vulnerability name -> services
+	Expired       int            `json:"expired"`
+	ExpiringSoon  int            `json:"expiringSoon"` // certificates with a soft-limit warning
+}
+
+// Finalize computes Stats.
+func (r *ScanResult) Finalize() {
+	st := &Stats{ByProtocol: map[string]int{}, ByTLSVersion: map[string]int{}, ByBestTLS: map[string]int{},
+		ByGrade: map[string]int{}, BySeverity: map[string]int{}, Vulnerable: map[string]int{}}
+	for _, s := range r.Services {
+		st.Services++
+		st.ByProtocol[s.Protocol]++
+		if s.Grade != "" {
+			st.ByGrade[s.Grade]++
+		}
+		if s.TLSVersion != "" {
+			st.ByBestTLS[s.TLSVersion]++
+		}
+		if s.TLS != nil {
+			for _, p := range s.TLS.Protocols {
+				if p.Supported {
+					st.ByTLSVersion[p.Name]++
+				}
+			}
+			for _, v := range s.TLS.Vulnerabilities {
+				if v.Status == VulnVulnerable {
+					st.Vulnerable[v.Name]++
+				}
+			}
+		}
+		if s.Quantum != nil && s.Quantum.KeyExchange != QuantumVulnerable && s.Quantum.KeyExchange != "" {
+			st.PQKeyExchange++
+		}
+		if s.CertDaysLeft != nil && *s.CertDaysLeft < 0 {
+			st.Expired++
+		}
+	}
+	for _, f := range r.AllFindings() {
+		st.BySeverity[string(f.Severity)]++
+		if f.Category == "expiry" && f.Severity != SevCritical && f.Severity != SevOK && f.Severity != SevInfo {
+			st.ExpiringSoon++
+		}
+	}
+	for _, fr := range r.Files {
+		for _, it := range fr.Items {
+			if it.DaysLeft != nil && *it.DaysLeft < 0 {
+				st.Expired++
+			}
+		}
+	}
+	r.Stats = st
 }
 
 // AllFindings returns (location, finding) pairs across the whole run, used by
@@ -323,6 +620,11 @@ func (r *ScanResult) AllFindings() []LocatedFinding {
 		loc := s.Host + ":" + itoa(s.Port)
 		for _, f := range s.Findings {
 			out = append(out, LocatedFinding{Location: loc, Finding: f})
+		}
+	}
+	for _, m := range r.Mail {
+		for _, f := range m.Findings {
+			out = append(out, LocatedFinding{Location: "mail:" + m.Domain, Finding: f})
 		}
 	}
 	for _, fr := range r.Files {
@@ -366,3 +668,55 @@ func itoa(n int) string {
 	}
 	return string(b[i:])
 }
+
+// SortServices orders services by key: host, port, protocol, grade, tls
+// (newest version), expiry (days left), severity (worst finding) or
+// duration. desc reverses the order. Ties fall back to host and port.
+func SortServices(s []ServiceResult, key string, desc bool) {
+	gradeRank := map[string]int{"A+": 0, "A": 1, "A-": 2, "B": 3, "C": 4, "D": 5, "E": 6, "F": 7, "M": 8, "T": 9, "": 10}
+	verRank := map[string]int{"TLS 1.3": 0, "TLS 1.2": 1, "TLS 1.1": 2, "TLS 1.0": 3, "SSLv3": 4, "SSLv2": 5, "": 6}
+	days := func(x ServiceResult) int {
+		if x.CertDaysLeft == nil {
+			return 1 << 30
+		}
+		return *x.CertDaysLeft
+	}
+	cmp := func(a, b ServiceResult) int {
+		switch key {
+		case "host":
+			if c := strings.Compare(a.Host, b.Host); c != 0 {
+				return c
+			}
+			return a.Port - b.Port
+		case "port":
+			return a.Port - b.Port
+		case "protocol":
+			return strings.Compare(a.Protocol, b.Protocol)
+		case "grade":
+			return gradeRank[a.Grade] - gradeRank[b.Grade]
+		case "tls", "version":
+			return verRank[a.TLSVersion] - verRank[b.TLSVersion]
+		case "expiry":
+			return days(a) - days(b)
+		case "severity":
+			return WorstSeverity(b.Findings).Rank() - WorstSeverity(a.Findings).Rank()
+		}
+		return 0
+	}
+	sort.SliceStable(s, func(i, j int) bool {
+		c := cmp(s[i], s[j])
+		if c == 0 {
+			if s[i].Host != s[j].Host {
+				return s[i].Host < s[j].Host
+			}
+			return s[i].Port < s[j].Port
+		}
+		if desc {
+			return c > 0
+		}
+		return c < 0
+	})
+}
+
+// SortKeys lists the keys SortServices understands.
+var SortKeys = []string{"host", "port", "protocol", "grade", "tls", "expiry", "severity"}

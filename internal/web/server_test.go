@@ -9,9 +9,12 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rom/qcertchecker/internal/certcache"
 )
 
 func TestStaticAndVersion(t *testing.T) {
@@ -127,5 +130,72 @@ func TestBadScan(t *testing.T) {
 	resp, _ := http.Post(ts.URL+"/api/scan", "application/json", strings.NewReader(`{"targets":""}`))
 	if resp.StatusCode != 400 {
 		t.Fatal("expected 400")
+	}
+}
+
+func TestCacheEndpoints(t *testing.T) {
+	s := NewServer()
+	c, err := certcache.Open(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Cache = c
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	upload := func() map[string]any {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		mw.WriteField("pem", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test@host\n")
+		mw.Close()
+		resp, err := http.Post(ts.URL+"/api/files", mw.FormDataContentType(), &body)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("upload: %v", err)
+		}
+		var out map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+	status := func(out map[string]any) string {
+		files := out["result"].(map[string]any)["files"].([]any)
+		item := files[0].(map[string]any)["items"].([]any)[0].(map[string]any)
+		return item["change"].(map[string]any)["status"].(string)
+	}
+	if st := status(upload()); st != "new" {
+		t.Fatalf("first: %s", st)
+	}
+	if st := status(upload()); st != "unchanged" {
+		t.Fatalf("second: %s", st)
+	}
+	var list struct {
+		Enabled bool
+		Entries []map[string]any
+	}
+	r, _ := http.Get(ts.URL + "/api/cache")
+	json.NewDecoder(r.Body).Decode(&list)
+	if !list.Enabled || len(list.Entries) != 1 {
+		t.Fatalf("list: %+v", list)
+	}
+	post := func(action, pattern string) map[string]any {
+		resp, err := http.Post(ts.URL+"/api/cache/"+action, "application/json", strings.NewReader(`{"pattern":"`+pattern+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+	if out := post("exclude", "pasted*"); out["dropped"].(float64) != 1 {
+		t.Fatalf("exclude: %+v", out)
+	}
+	if st := status(upload()); st != "excluded" {
+		t.Fatalf("after exclude: %s", st)
+	}
+	post("unexclude", "pasted*")
+	upload()
+	if out := post("drop", "file:*"); out["dropped"].(float64) != 1 {
+		t.Fatalf("drop: %+v", out)
+	}
+	if out := post("bogus", ""); out["error"] == nil {
+		t.Fatal("unknown action accepted")
 	}
 }

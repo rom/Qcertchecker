@@ -15,10 +15,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/rom/qcertchecker/internal/certcache"
 	"github.com/rom/qcertchecker/internal/certfile"
 	"github.com/rom/qcertchecker/internal/certinfo"
 	"github.com/rom/qcertchecker/internal/model"
@@ -36,7 +38,15 @@ func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 type options struct {
 	ports, protocol, starttls, sni string
-	quick                          bool
+	quick, safe, desc              bool
+	expiryWarn, expiryCrit, port   int
+	sortKey                        string
+	disable, enable, resolver      string
+	sigWarn, sigCrit               int
+	cachePath                      string
+	noCache, cacheList, cacheClear bool
+	cacheExclude, cacheUnexclude   multiFlag
+	cacheDrop                      multiFlag
 	timeout                        time.Duration
 	concurrency                    int
 	files, targetFiles             multiFlag
@@ -57,11 +67,21 @@ Usage:
 
 Targets: host, host:port, [v6]:port, ssh://host, https://host, smtp://host:587,
          10.0.0.0/28, 10.0.0.1-20, 10.0.0.*  (ports default to 22,443)
+         mx:example.com  → the domain's MX hosts on port 25 (STARTTLS) + MTA-STS/TLS-RPT
+         ike://vpn.example.com → IKE/IPsec on UDP 500 and 4500
+         dnssec:example.com[@resolver] → DNSSEC zone check;  host:53 → DNS server checks
+         host:3389 → RDP security negotiation + TLS
 
 Examples:
   qcertchecker example.com
   qcertchecker -p 443,8443 --format html -o report.html example.com
-  qcertchecker ssh://git.example.org mail.example.org:587
+  qcertchecker ssh://git.example.org mail.example.org:587 mx:example.org
+  qcertchecker -p tls -t 32 --sort grade --desc 192.0.2.0/28
+  qcertchecker ike://vpn.example.com dnssec:example.com ns1.example.com:53 rdp.example.com:3389
+  qcertchecker --disable ike,dns -p all 192.0.2.0/28
+  qcertchecker --web --port 9000
+  qcertchecker --cache-list
+  qcertchecker --cache-exclude '*.lab.example.com' --cache-drop fp=AB12CD34
   qcertchecker -f chain.pem -f ~/.ssh/known_hosts -f server.p7b
   openssl s_client -connect example.com:443 -showcerts </dev/null | qcertchecker -f -
 
@@ -85,14 +105,33 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fs.StringVar(p, n, def, help)
 		}
 	}
-	str(&o.ports, []string{"ports", "p"}, "", "ports: 443,22 / 8000-8010 / 'common' (default 22,443 unless the target has a port)")
+	str(&o.ports, []string{"ports", "p"}, "", "ports: 443,22 / 8000-8010 / 'common' / 'tls' (every known TLS, STARTTLS and SSH port); default 22,443 unless the target has a port")
 	str(&o.protocol, []string{"protocol"}, "auto", "auto | tls | ssh")
 	str(&o.starttls, []string{"starttls"}, "auto", "auto | none | "+strings.Join(tlsscan.StartTLSProtocols, " | "))
 	str(&o.sni, []string{"sni"}, "", "override the TLS server name (SNI) sent")
-	fs.BoolVar(&o.quick, "quick", false, "skip per-suite enumeration (protocols, groups and certificates only)")
+	fs.BoolVar(&o.quick, "quick", false, "skip per-suite enumeration, client simulations and vulnerability probes (protocols, groups and certificates only)")
+	fs.BoolVar(&o.safe, "safe", false, "skip intrusive vulnerability probes (Heartbleed, CCS injection, ROBOT send malformed messages)")
+	fs.IntVar(&o.expiryWarn, "expiry-warn", 30, "certificate expiry soft limit in days (medium finding)")
+	fs.IntVar(&o.expiryCrit, "expiry-crit", 7, "certificate expiry hard limit in days (high finding); expired is always critical")
+	str(&o.sortKey, []string{"sort"}, "", "sort services by: "+strings.Join(model.SortKeys, ", ")+" (default: target order)")
+	fs.BoolVar(&o.desc, "desc", false, "sort in descending order")
+	str(&o.disable, []string{"disable"}, "", "comma-separated checks to skip: "+strings.Join(scanner.Checks, ","))
+	str(&o.enable, []string{"enable"}, "", "comma-separated checks to run exclusively (all others are skipped)")
+	str(&o.resolver, []string{"resolver"}, "", "DNS resolver (host[:port]) for dnssec: targets (default: system resolver)")
+	fs.IntVar(&o.sigWarn, "sig-expiry-warn", 3, "DNSSEC signature (RRSIG) expiry soft limit in days")
+	fs.IntVar(&o.sigCrit, "sig-expiry-crit", 1, "DNSSEC signature (RRSIG) expiry hard limit in days")
+	str(&o.cachePath, []string{"cache"}, certcache.DefaultPath(), "certificate cache file (records every certificate seen and reports changes)")
+	fs.BoolVar(&o.noCache, "no-cache", false, "do not read or update the certificate cache")
+	fs.Var(&o.cacheExclude, "cache-exclude", "never cache certificates matching PATTERN (stored in the cache; also drops matches); repeatable")
+	fs.Var(&o.cacheUnexclude, "cache-unexclude", "remove an exclusion pattern; repeatable")
+	fs.Var(&o.cacheDrop, "cache-drop", "drop cached certificates matching PATTERN; repeatable")
+	fs.BoolVar(&o.cacheClear, "cache-clear", false, "drop every cached certificate (exclusions are kept)")
+	fs.BoolVar(&o.cacheList, "cache-list", false, "list cached certificates and exclusions, then exit")
 	fs.DurationVar(&o.timeout, "timeout", 8*time.Second, "per-connection timeout")
 	fs.IntVar(&o.concurrency, "concurrency", 8, "endpoints scanned in parallel")
 	fs.IntVar(&o.concurrency, "c", 8, "short for --concurrency")
+	fs.IntVar(&o.concurrency, "threads", 8, "alias for --concurrency: number of parallel scanning workers")
+	fs.IntVar(&o.concurrency, "t", 8, "short for --threads")
 	fs.Var(&o.files, "file", "certificate/key file to analyse ('-' = stdin); repeatable")
 	fs.Var(&o.files, "f", "short for --file")
 	fs.Var(&o.targetFiles, "targets-file", "read targets from a file, one per line ('-' = stdin)")
@@ -106,7 +145,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.BoolVar(&o.verbose, "v", false, "short for --verbose")
 	str(&o.failOn, []string{"fail-on"}, "", "exit with status 2 if any finding is at least this severe (critical|high|medium|low)")
 	fs.BoolVar(&o.web, "web", false, "start the web GUI")
-	str(&o.listen, []string{"listen"}, "127.0.0.1:8089", "web GUI listen address")
+	str(&o.listen, []string{"listen"}, "127.0.0.1:8089", "web GUI listen address (host:port)")
+	fs.IntVar(&o.port, "port", 0, "web GUI port (overrides the port of --listen)")
+	fs.IntVar(&o.port, "web-port", 0, "alias for --port")
 	str(&o.webUser, []string{"web-user"}, "", "web GUI basic-auth user")
 	str(&o.webPass, []string{"web-pass"}, "", "web GUI basic-auth password (or env QCERTCHECKER_WEB_PASS)")
 	fs.BoolVar(&o.showVersion, "version", false, "print the version")
@@ -137,6 +178,38 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 		}
 	}
+	if o.concurrency < 1 || o.concurrency > 1024 {
+		fmt.Fprintf(stderr, "--threads/--concurrency must be between 1 and 1024\n")
+		return 1
+	}
+	if o.expiryWarn < 1 || o.expiryCrit < 1 || o.expiryCrit > o.expiryWarn {
+		fmt.Fprintf(stderr, "--expiry-crit (%d) must be ≥1 and not larger than --expiry-warn (%d)\n", o.expiryCrit, o.expiryWarn)
+		return 1
+	}
+	disabled, err := checkList(o.enable, o.disable)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if o.sigWarn < 1 || o.sigCrit < 1 || o.sigCrit > o.sigWarn {
+		fmt.Fprintf(stderr, "--sig-expiry-crit must be ≥1 and not larger than --sig-expiry-warn\n")
+		return 1
+	}
+	if o.sortKey != "" && !contains(model.SortKeys, o.sortKey) {
+		fmt.Fprintf(stderr, "invalid --sort %q (want %s)\n", o.sortKey, strings.Join(model.SortKeys, ", "))
+		return 1
+	}
+	if o.port != 0 {
+		if o.port < 1 || o.port > 65535 {
+			fmt.Fprintf(stderr, "invalid --port %d\n", o.port)
+			return 1
+		}
+		host, _, err := net.SplitHostPort(o.listen)
+		if err != nil {
+			host = o.listen
+		}
+		o.listen = net.JoinHostPort(host, strconv.Itoa(o.port))
+	}
 	if o.failOn != "" {
 		if _, ok := model.ParseSeverity(o.failOn); !ok {
 			fmt.Fprintf(stderr, "invalid --fail-on %q\n", o.failOn)
@@ -144,8 +217,53 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	var cache *certcache.Store
+	if !o.noCache {
+		var err error
+		if cache, err = certcache.Open(o.cachePath); err != nil {
+			fmt.Fprintf(stderr, "error: %v (use --no-cache or --cache FILE)\n", err)
+			return 1
+		}
+		admin := false
+		for _, p := range o.cacheUnexclude {
+			admin = true
+			if !cache.RemoveExclude(p) {
+				fmt.Fprintf(stderr, "cache: exclusion %q not found\n", p)
+			}
+		}
+		for _, p := range o.cacheExclude {
+			admin = true
+			n := cache.AddExclude(p)
+			fmt.Fprintf(stderr, "cache: excluding %q (%d cached certificate(s) dropped)\n", p, n)
+		}
+		for _, p := range o.cacheDrop {
+			admin = true
+			fmt.Fprintf(stderr, "cache: dropped %d certificate(s) matching %q\n", cache.Drop(p), p)
+		}
+		if o.cacheClear {
+			admin = true
+			fmt.Fprintf(stderr, "cache: cleared %d certificate(s)\n", cache.Clear())
+		}
+		if admin {
+			if err := cache.Save(); err != nil {
+				fmt.Fprintf(stderr, "error: saving cache: %v\n", err)
+				return 1
+			}
+		}
+		if o.cacheList {
+			listCache(cache, stdout)
+			return 0
+		}
+		if admin && !o.web && len(fs.Args()) == 0 && len(o.files) == 0 && len(o.targetFiles) == 0 {
+			return 0
+		}
+	} else if o.cacheList || o.cacheClear || len(o.cacheDrop)+len(o.cacheExclude)+len(o.cacheUnexclude) > 0 {
+		fmt.Fprintln(stderr, "cache options cannot be combined with --no-cache")
+		return 1
+	}
+
 	if o.web {
-		return runWeb(o, stderr)
+		return runWeb(o, cache, disabled, stderr)
 	}
 
 	targets := fs.Args()
@@ -180,12 +298,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			result.Files = append(result.Files, model.FileResult{Name: name, Errors: []string{err.Error()}})
 			continue
 		}
-		result.Files = append(result.Files, certfile.Analyze(name, data, certinfo.Options{}))
+		result.Files = append(result.Files, certfile.Analyze(name, data, certinfo.Options{ExpiryWarnDays: o.expiryWarn, ExpiryCritDays: o.expiryCrit}))
 	}
 
 	if len(targets) > 0 {
 		cfg := scanner.Config{Targets: targets, Ports: o.ports, Protocol: o.protocol, StartTLS: o.starttls,
-			SNI: o.sni, Quick: o.quick, Timeout: o.timeout, Concurrency: o.concurrency}
+			SNI: o.sni, Quick: o.quick, Safe: o.safe, Timeout: o.timeout, Concurrency: o.concurrency,
+			ExpiryWarnDays: o.expiryWarn, ExpiryCritDays: o.expiryCrit, SigExpiryWarnDays: o.sigWarn, SigExpiryCritDays: o.sigCrit,
+			Disable: disabled, Resolver: o.resolver}
 		if o.starttls != "auto" && o.starttls != "none" && !tlsscan.ValidStartTLS(o.starttls) {
 			fmt.Fprintf(stderr, "invalid --starttls %q\n", o.starttls)
 			return 1
@@ -201,8 +321,23 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		result.Services = res.Services
 		result.Targets = res.Targets
+		result.Mail = res.Mail
+	}
+	if o.sortKey != "" || o.desc {
+		key := o.sortKey
+		if key == "" {
+			key = "host"
+		}
+		model.SortServices(result.Services, key, o.desc)
+	}
+	if cache != nil {
+		cache.Apply(result, time.Now())
+		if err := cache.Save(); err != nil {
+			fmt.Fprintf(stderr, "warning: certificate cache not saved: %v\n", err)
+		}
 	}
 	result.Finished = time.Now().UTC()
+	result.Finalize()
 
 	var w io.Writer = stdout
 	color := !o.noColor && o.out == "" && isTerminal(stdout) && os.Getenv("NO_COLOR") == ""
@@ -237,7 +372,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // "qcertchecker example.com -p 443" works like most CLIs.
 func reorder(args []string) []string {
 	var flags, pos []string
-	valueFlags := map[string]bool{"ports": true, "p": true, "protocol": true, "starttls": true, "sni": true, "timeout": true,
+	valueFlags := map[string]bool{"disable": true, "enable": true, "resolver": true, "sig-expiry-warn": true, "sig-expiry-crit": true, "cache": true, "cache-exclude": true, "cache-unexclude": true, "cache-drop": true, "threads": true, "t": true, "port": true, "web-port": true, "expiry-warn": true, "expiry-crit": true, "sort": true, "ports": true, "p": true, "protocol": true, "starttls": true, "sni": true, "timeout": true,
 		"concurrency": true, "c": true, "file": true, "f": true, "targets-file": true, "iL": true, "format": true, "out": true,
 		"o": true, "fail-on": true, "listen": true, "web-user": true, "web-pass": true}
 	for i := 0; i < len(args); i++ {
@@ -328,8 +463,13 @@ func isTerminal(w io.Writer) bool {
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
-func runWeb(o options, stderr io.Writer) int {
+func runWeb(o options, cache *certcache.Store, disabled []string, stderr io.Writer) int {
 	s := web.NewServer()
+	s.Cache = cache
+	s.ScanConfig.Disable = disabled
+	s.ScanConfig.Resolver = o.resolver
+	s.ScanConfig.Concurrency = o.concurrency
+	s.ScanConfig.Safe = o.safe
 	pass := o.webPass
 	if pass == "" {
 		pass = os.Getenv("QCERTCHECKER_WEB_PASS")
@@ -348,4 +488,64 @@ func runWeb(o options, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func listCache(c *certcache.Store, w io.Writer) {
+	fmt.Fprintf(w, "certificate cache: %s\n", c.Path())
+	if ex := c.Excludes(); len(ex) > 0 {
+		fmt.Fprintf(w, "exclusions: %s\n", strings.Join(ex, ", "))
+	}
+	entries := c.Entries()
+	fmt.Fprintf(w, "%d cached certificate(s)\n", len(entries))
+	for _, e := range entries {
+		exp := "-"
+		if !e.NotAfter.IsZero() {
+			exp = e.NotAfter.Format("2006-01-02")
+		}
+		fmt.Fprintf(w, "  %-44s %-16s exp %s  seen %s..%s  changes %d\n    %s\n    %s\n", e.Key, strings.TrimSpace(e.KeyAlgorithm+" "+strconv.Itoa(e.KeyBits)),
+			exp, e.FirstSeen.Format("2006-01-02"), e.LastSeen.Format("2006-01-02"), len(e.History), e.Subject, e.FingerprintSHA256)
+	}
+}
+
+// checkList validates --enable/--disable and returns the disabled checks.
+func checkList(enable, disable string) ([]string, error) {
+	split := func(s string) ([]string, error) {
+		var out []string
+		for _, x := range strings.Split(s, ",") {
+			x = strings.ToLower(strings.TrimSpace(x))
+			if x == "" {
+				continue
+			}
+			if !contains(scanner.Checks, x) {
+				return nil, fmt.Errorf("unknown check %q (want %s)", x, strings.Join(scanner.Checks, ", "))
+			}
+			out = append(out, x)
+		}
+		return out, nil
+	}
+	dis, err := split(disable)
+	if err != nil {
+		return nil, err
+	}
+	en, err := split(enable)
+	if err != nil {
+		return nil, err
+	}
+	if len(en) > 0 {
+		for _, c := range scanner.Checks {
+			if !contains(en, c) && !contains(dis, c) {
+				dis = append(dis, c)
+			}
+		}
+	}
+	return dis, nil
 }

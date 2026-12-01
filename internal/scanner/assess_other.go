@@ -1,0 +1,281 @@
+package scanner
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/rom/qcertchecker/internal/certinfo"
+	"github.com/rom/qcertchecker/internal/model"
+)
+
+// rdpFindings rates an RDP server's security-layer negotiation.
+func rdpFindings(r *model.RDPResult) []model.Finding {
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "rdp", Title: title, Detail: detail})
+	}
+	if r.StandardSecurity {
+		add(model.SevHigh, "Standard RDP security accepted", "Legacy RDP encryption (RC4, server key not authenticated) allows man-in-the-middle decryption; require TLS with NLA.")
+	}
+	switch {
+	case r.NLARequired:
+		add(model.SevOK, "Network Level Authentication (CredSSP) required", "")
+	default:
+		add(model.SevMedium, "Network Level Authentication not required", "Clients can reach the login screen without authenticating first, exposing pre-authentication attack surface (e.g. BlueKeep, CVE-2019-0708) and allowing resource exhaustion; require NLA.")
+	}
+	return f
+}
+
+// AssessRDPOnly grades an RDP server where no TLS scan was possible.
+func AssessRDPOnly(s *model.ServiceResult) {
+	f := rdpFindings(s.RDP)
+	s.Quantum = &model.QuantumSummary{KeyExchange: model.QuantumVulnerable, Authentication: model.QuantumVulnerable,
+		Verdict: "RDP without TLS uses classical RSA/RC4 security."}
+	finishGraded(s, f, nil, nil)
+}
+
+// AssessIKE rates an IKE/IPsec responder.
+func AssessIKE(s *model.ServiceResult) {
+	r := s.IKE
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "ike", Title: title, Detail: detail})
+	}
+	if r.IKEv1AggressivePSK {
+		add(model.SevHigh, "IKEv1 Aggressive Mode with pre-shared key", "The responder returns a hash of the PSK to anyone; it can be cracked offline (ike-scan / psk-crack). Disable aggressive mode or use certificates.")
+	} else if r.IKEv1Aggressive {
+		add(model.SevMedium, "IKEv1 Aggressive Mode enabled", "Aggressive mode exposes identities in clear text.")
+	}
+	if r.IKEv1MainMode {
+		add(model.SevMedium, "IKEv1 enabled", "IKEv1 is deprecated (RFC 9395); migrate peers to IKEv2.")
+	}
+	var insecure, weak []string
+	pq := []string{}
+	for _, t := range r.Transforms {
+		if !t.Supported || t.Type == "ikev1" {
+			continue
+		}
+		switch t.Strength {
+		case "insecure":
+			insecure = append(insecure, t.Name)
+		case "weak":
+			weak = append(weak, t.Name)
+		}
+		if t.Type == "addke" {
+			pq = append(pq, strings.TrimSuffix(t.Name, " (additional key exchange)"))
+		}
+	}
+	for _, t := range r.Transforms {
+		if t.Type == "ikev1" && t.Strength == "insecure" {
+			insecure = append(insecure, t.Name)
+		}
+	}
+	if len(insecure) > 0 {
+		add(model.SevHigh, "Insecure IKE algorithms accepted", strings.Join(insecure, ", "))
+	}
+	if len(weak) > 0 {
+		add(model.SevMedium, "Weak IKE algorithms accepted", strings.Join(weak, ", "))
+	}
+	if g := r.PreferredGroup; strings.Contains(g, "1024") || strings.Contains(g, "768") || strings.Contains(g, "1536") {
+		add(model.SevHigh, "Weak preferred Diffie-Hellman group", g+" is chosen when a client offers every group.")
+	}
+	if r.IKEv2 && !r.Intermediate {
+		add(model.SevInfo, "IKE_INTERMEDIATE not advertised", "RFC 9242 intermediate exchange is required for post-quantum additional key exchanges (RFC 9370).")
+	}
+	q := &model.QuantumSummary{KeyExchange: model.QuantumVulnerable, Authentication: model.QuantumVulnerable, PQAlgorithms: pq}
+	if len(pq) > 0 {
+		q.KeyExchange = model.QuantumHybrid
+		add(model.SevOK, "Post-quantum hybrid key exchange (RFC 9370)", strings.Join(pq, ", "))
+		if !contains(pq, "ML-KEM-1024") {
+			add(model.SevInfo, "ML-KEM-1024 not offered", "The CIRG statement of 30 Nov 2026 recommends the highest security level each application can support.")
+		}
+	} else if r.IKEv2 {
+		f = append(f, model.Finding{Severity: model.SevLow, Category: "quantum", Title: "No post-quantum key exchange",
+			Detail: "Offer an ML-KEM additional key exchange (RFC 9370 with draft-ietf-ipsecme-ikev2-mlkem; strongSwan 6+) so recorded VPN traffic resists future quantum decryption."})
+	}
+	q.Verdict = quantumVerdict(q)
+	s.Quantum = q
+	finishGraded(s, f, nil, nil)
+}
+
+func contains(l []string, v string) bool {
+	for _, x := range l {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// AssessDNSServer rates a DNS server.
+func AssessDNSServer(s *model.ServiceResult) {
+	r := s.DNS
+	var f []model.Finding
+	add := func(sev model.Severity, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: "dns", Title: title, Detail: detail})
+	}
+	switch {
+	case r.OpenResolver:
+		add(model.SevHigh, "Open recursive resolver", "Answers recursive queries from the Internet: abusable for DNS amplification DDoS and cache-poisoning attempts. Restrict recursion to internal clients.")
+	case r.Recursive:
+		add(model.SevInfo, "Recursive resolver", "Answers recursive queries from this scanner's network.")
+	}
+	if r.Recursive && r.Validates != nil {
+		if *r.Validates {
+			add(model.SevOK, "Resolver validates DNSSEC", "dnssec-failed.org was rejected with SERVFAIL.")
+		} else {
+			add(model.SevMedium, "Resolver does not validate DNSSEC", "Signed zones get no protection against spoofing for this resolver's clients.")
+		}
+	}
+	if !r.TCP {
+		add(model.SevMedium, "DNS over TCP not available", "RFC 7766 requires TCP support; large (DNSSEC) responses and truncation fall back to TCP.")
+	}
+	if !r.UDP {
+		add(model.SevLow, "DNS over UDP not answered", "")
+	}
+	if !r.EDNS {
+		add(model.SevLow, "No EDNS(0) support", "EDNS is required for DNSSEC.")
+	}
+	if r.Version != "" {
+		add(model.SevLow, "Server version disclosed", "version.bind: "+r.Version+" — helps attackers pick exploits; hide it.")
+	}
+	s.Quantum = &model.QuantumSummary{Verdict: "DNS itself is unencrypted; see DNS-over-TLS (port 853) for transport security."}
+	finishGraded(s, f, nil, nil)
+}
+
+// AssessDNSSEC rates a DNSSEC zone check.
+func AssessDNSSEC(s *model.ServiceResult, cfg Config) {
+	r := s.DNS
+	var f []model.Finding
+	add := func(sev model.Severity, cat, title, detail string) {
+		f = append(f, model.Finding{Severity: sev, Category: cat, Title: title, Detail: detail})
+	}
+	if !r.Signed {
+		add(model.SevLow, "dnssec", "Zone is not DNSSEC-signed", "Answers can be forged (cache poisoning, on-path spoofing); DANE and CAA protection also depend on DNSSEC.")
+	} else {
+		dsMatch := false
+		for _, d := range r.DS {
+			if d.Matches {
+				dsMatch = true
+			}
+			switch d.DigestType {
+			case 1:
+				add(model.SevLow, "dnssec", fmt.Sprintf("DS record %d uses a SHA-1 digest", d.Tag), "RFC 8624: SHA-1 DS digests MUST NOT be used for new delegations; publish SHA-256.")
+			case 3:
+				add(model.SevMedium, "dnssec", fmt.Sprintf("DS record %d uses a GOST digest", d.Tag), "Deprecated (RFC 8624).")
+			}
+		}
+		switch {
+		case len(r.DS) == 0:
+			add(model.SevMedium, "dnssec", "No DS record at the parent", "The zone is signed but not delegated securely (an island of trust): validators treat it as insecure.")
+		case !dsMatch:
+			add(model.SevCritical, "dnssec", "DS record does not match any DNSKEY", "Validating resolvers will return SERVFAIL for the whole zone (broken chain of trust).")
+		}
+		invalid := 0
+		for _, sg := range r.Signatures {
+			if sg.Valid != nil && !*sg.Valid {
+				invalid++
+				add(model.SevCritical, "dnssec", fmt.Sprintf("Invalid %s signature (key tag %d)", sg.Covers, sg.Tag), sg.Error)
+			}
+			nb, na := sg.Inception, sg.Expiration
+			opts := certinfo.Options{Now: cfg.Now, ExpiryWarnDays: orDefault(cfg.SigExpiryWarnDays, 3), ExpiryCritDays: orDefault(cfg.SigExpiryCritDays, 1)}
+			for _, x := range certinfo.ExpiryFindings(fmt.Sprintf("RRSIG(%s) key %d", sg.Covers, sg.Tag), &nb, &na, opts) {
+				if x.Severity != model.SevOK {
+					f = append(f, x)
+				}
+			}
+		}
+		if r.Secure {
+			add(model.SevOK, "dnssec", "Chain of trust validated", "DS → DNSKEY → RRSIG verified.")
+		} else if dsMatch && invalid == 0 {
+			add(model.SevHigh, "dnssec", "Chain of trust could not be validated", "Check signature validity periods and that the DNSKEY RRset is signed by the key the DS points to.")
+		}
+		for _, k := range r.Keys {
+			info := dnsAlgNote(k.Algorithm)
+			switch {
+			case k.Strength == "insecure":
+				add(model.SevHigh, "dnssec", fmt.Sprintf("Insecure DNSSEC key %d (%s %d bits)", k.Tag, k.AlgName, k.Bits), info)
+			case k.Strength == "weak":
+				add(model.SevMedium, "dnssec", fmt.Sprintf("Weak DNSSEC key %d (%s %d bits)", k.Tag, k.AlgName, k.Bits), info)
+			}
+		}
+		switch r.Denial {
+		case "NSEC":
+			add(model.SevInfo, "dnssec", "NSEC denial of existence (zone walking possible)", "NSEC chains let anyone enumerate every name in the zone; use NSEC3 (or compact denial) if that matters.")
+		case "NSEC3":
+			if r.NSEC3Iter > 0 {
+				sev := model.SevLow
+				if r.NSEC3Iter > 100 {
+					sev = model.SevMedium
+				}
+				add(sev, "dnssec", fmt.Sprintf("NSEC3 uses %d extra iterations", r.NSEC3Iter), "RFC 9276: iterations MUST be 0; validators may treat high counts as insecure, and they only add DoS cost.")
+			}
+			if r.NSEC3Salt != "" {
+				add(model.SevInfo, "dnssec", "NSEC3 salt in use", "RFC 9276 recommends an empty salt.")
+			}
+		}
+	}
+	// Nameservers.
+	serials := map[uint32]int{}
+	for _, ns := range r.Nameservers {
+		switch {
+		case ns.Error != "" && !ns.UDP && !ns.TCP:
+			add(model.SevMedium, "dns", "Nameserver unreachable: "+ns.Name, ns.Error)
+			continue
+		case !ns.TCP:
+			add(model.SevMedium, "dns", "Nameserver without TCP: "+ns.Name, "RFC 7766 requires DNS over TCP.")
+		}
+		if ns.Recursion {
+			add(model.SevMedium, "dns", "Authoritative nameserver also recurses: "+ns.Name, "Separate authoritative and recursive service; open recursion enables amplification attacks.")
+		}
+		if ns.Serial != 0 {
+			serials[ns.Serial]++
+		}
+	}
+	if len(serials) > 1 {
+		var parts []string
+		for sn, n := range serials {
+			parts = append(parts, fmt.Sprintf("%d (×%d)", sn, n))
+		}
+		sort.Strings(parts)
+		add(model.SevMedium, "dns", "Nameservers serve different SOA serials", "Zone transfers may be failing: "+strings.Join(parts, ", "))
+	}
+	if len(r.Nameservers) == 1 {
+		add(model.SevLow, "dns", "Only one nameserver", "RFC 2182 recommends at least two, topologically separate.")
+	}
+	q := &model.QuantumSummary{Authentication: model.QuantumVulnerable,
+		Verdict: "DNSSEC has no standardised post-quantum algorithms yet; all current algorithms (RSA, ECDSA, EdDSA) are quantum-vulnerable. Prefer ECDSAP256SHA256 or Ed25519 for agility."}
+	if !r.Signed {
+		q.Authentication = ""
+		q.Verdict = "Zone is unsigned."
+	}
+	s.Quantum = q
+	if len(r.Signatures) > 0 {
+		earliest := r.Signatures[0]
+		for _, sg := range r.Signatures {
+			if sg.Expiration.Before(earliest.Expiration) {
+				earliest = sg
+			}
+		}
+		e, d := earliest.Expiration, earliest.DaysLeft
+		s.CertExpiry, s.CertDaysLeft = &e, &d
+	}
+	finishGraded(s, f, nil, nil)
+}
+
+func dnsAlgNote(a int) string {
+	m := map[int]string{1: "RFC 8624: MUST NOT", 3: "RFC 8624: MUST NOT", 5: "SHA-1 based; RFC 8624: NOT RECOMMENDED", 6: "RFC 8624: MUST NOT",
+		7: "SHA-1 based; RFC 8624: NOT RECOMMENDED", 12: "RFC 8624: MUST NOT"}
+	if n, ok := m[a]; ok {
+		return n + ". Roll over to ECDSAP256SHA256 (13) or Ed25519 (15)."
+	}
+	return "Use at least 2048-bit RSA, or switch to ECDSAP256SHA256 (13) / Ed25519 (15)."
+}
+
+func orDefault(v, d int) int {
+	if v <= 0 {
+		return d
+	}
+	return v
+}

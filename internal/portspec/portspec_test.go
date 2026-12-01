@@ -34,3 +34,18 @@ func TestParseErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestTLSPortsAndNames(t *testing.T) {
+	p := TLSPorts()
+	if len(p) < 40 || p[0] != 21 {
+		t.Fatalf("TLSPorts: %v", p)
+	}
+	if Name(443) != "443/https" || Name(12345) != "12345" {
+		t.Fatal("Name")
+	}
+	for _, c := range CommonPorts {
+		if _, ok := Service[c]; !ok {
+			t.Errorf("common port %d has no service name", c)
+		}
+	}
+}

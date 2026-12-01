@@ -75,6 +75,14 @@ type helloConfig struct {
 	fallbackSCSV   bool
 	noExtensions   bool
 	statusRequest  bool
+	// versions overrides supported_versions (TLS 1.3 clients that also
+	// offer 1.2); implies tls13.
+	versions []uint16
+	// grease adds RFC 8701 GREASE values to ciphers, groups, versions and
+	// an empty GREASE extension.
+	grease bool
+	// noHeartbeat omits the heartbeat extension.
+	noHeartbeat bool
 }
 
 // serverResponse is what the prober learned from the server's first flight.
@@ -146,6 +154,9 @@ func buildClientHello(cfg helloConfig) ([]byte, error) {
 		hs.WriteByte(0)
 	}
 	ciphers := append([]uint16(nil), cfg.ciphers...)
+	if cfg.grease {
+		ciphers = append([]uint16{0x0a0a}, ciphers...)
+	}
 	if cfg.renegSCSV {
 		ciphers = append(ciphers, 0x00FF)
 	}
@@ -175,16 +186,23 @@ func buildClientHello(cfg helloConfig) ([]byte, error) {
 		if !cfg.renegSCSV && cfg.version >= tlsreg.VersionTLS10 {
 			ext(&exts, extRenegotiationInfo, []byte{0})
 		}
+		if cfg.grease {
+			ext(&exts, 0x2a2a, nil)
+		}
 		if len(cfg.groups) > 0 {
+			groups := cfg.groups
+			if cfg.grease {
+				groups = append([]uint16{0x1a1a}, groups...)
+			}
 			var g bytes.Buffer
-			u16(&g, uint16(2*len(cfg.groups)))
-			for _, id := range cfg.groups {
+			u16(&g, uint16(2*len(groups)))
+			for _, id := range groups {
 				u16(&g, id)
 			}
 			ext(&exts, extSupportedGroups, g.Bytes())
 			ext(&exts, extECPointFormats, []byte{1, 0})
 		}
-		if len(cfg.sigAlgs) > 0 && (cfg.version >= tlsreg.VersionTLS12 || cfg.tls13) {
+		if len(cfg.sigAlgs) > 0 && (cfg.version >= tlsreg.VersionTLS12 || cfg.tls13 || len(cfg.versions) > 0) {
 			var s bytes.Buffer
 			u16(&s, uint16(2*len(cfg.sigAlgs)))
 			for _, id := range cfg.sigAlgs {
@@ -208,10 +226,23 @@ func buildClientHello(cfg helloConfig) ([]byte, error) {
 		ext(&exts, extSessionTicket, nil)
 		ext(&exts, extExtendedMasterSec, nil)
 		ext(&exts, extEncryptThenMAC, nil)
-		ext(&exts, extHeartbeat, []byte{1}) // peer_allowed_to_send
+		if !cfg.noHeartbeat {
+			ext(&exts, extHeartbeat, []byte{1}) // peer_allowed_to_send
+		}
 		ext(&exts, extSCT, nil)
-		if cfg.tls13 {
-			ext(&exts, extSupportedVersions, []byte{2, 0x03, 0x04})
+		if cfg.tls13 || len(cfg.versions) > 0 {
+			vers := cfg.versions
+			if len(vers) == 0 {
+				vers = []uint16{tlsreg.VersionTLS13}
+			}
+			if cfg.grease {
+				vers = append([]uint16{0x3a3a}, vers...)
+			}
+			sv := []byte{byte(2 * len(vers))}
+			for _, v := range vers {
+				sv = append(sv, byte(v>>8), byte(v))
+			}
+			ext(&exts, extSupportedVersions, sv)
 			ext(&exts, extPSKModes, []byte{1, 1})
 			var ks bytes.Buffer
 			if cfg.keyShareX25519 {

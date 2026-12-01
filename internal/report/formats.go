@@ -14,34 +14,57 @@ import (
 // findings) — the shape most useful for spreadsheets and ticketing.
 func writeCSV(w io.Writer, r *model.ScanResult) error {
 	cw := csv.NewWriter(w)
-	cw.Write([]string{"location", "protocol", "grade", "pq_key_exchange", "severity", "category", "title", "detail"})
+	cw.Write([]string{"location", "protocol", "tls_version", "grade", "pq_key_exchange", "cert_days_left", "severity", "category", "title", "detail"})
 	for _, s := range r.Services {
 		loc := fmt.Sprintf("%s:%d", s.Host, s.Port)
 		pq := ""
 		if s.Quantum != nil {
 			pq = string(s.Quantum.KeyExchange)
 		}
+		days := ""
+		if s.CertDaysLeft != nil {
+			days = fmt.Sprint(*s.CertDaysLeft)
+		}
+		row := func(sev, cat, title, detail string) {
+			cw.Write([]string{loc, s.Protocol, s.TLSVersion, s.Grade, pq, days, sev, cat, title, detail})
+		}
 		if s.Error != "" {
-			cw.Write([]string{loc, s.Protocol, s.Grade, pq, "info", "error", "Scan error", s.Error})
+			row("info", "error", "Scan error", s.Error)
 		}
 		if len(s.Findings) == 0 && s.Error == "" {
-			cw.Write([]string{loc, s.Protocol, s.Grade, pq, "", "", "", ""})
+			row("", "", "", "")
 		}
 		for _, f := range s.Findings {
-			cw.Write([]string{loc, s.Protocol, s.Grade, pq, string(f.Severity), f.Category, f.Title, f.Detail})
+			row(string(f.Severity), f.Category, f.Title, f.Detail)
+		}
+		if s.TLS != nil {
+			for _, v := range s.TLS.Vulnerabilities {
+				if v.Status == model.VulnVulnerable && !v.Active {
+					row(string(v.Severity), "vulnerability", v.Name+" "+v.CVE, v.Detail)
+				}
+			}
+		}
+	}
+	for _, m := range r.Mail {
+		for _, f := range m.Findings {
+			cw.Write([]string{"mail:" + m.Domain, "smtp", "", "", "", "", string(f.Severity), f.Category, f.Title, f.Detail})
 		}
 	}
 	for _, fr := range r.Files {
 		for _, e := range fr.Errors {
-			cw.Write([]string{fr.Name, "file", "", "", "info", "error", "Parse error", e})
+			cw.Write([]string{fr.Name, "file", "", "", "", "", "info", "error", "Parse error", e})
 		}
 		for i, it := range fr.Items {
 			loc := fmt.Sprintf("%s#%d (%s %s)", fr.Name, i+1, kindLabel(it.Kind), it.KeyAlgorithm)
+			days := ""
+			if it.DaysLeft != nil {
+				days = fmt.Sprint(*it.DaysLeft)
+			}
 			if len(it.Findings) == 0 {
-				cw.Write([]string{loc, "file", "", string(it.KeyQuantum), "", "", "", ""})
+				cw.Write([]string{loc, "file", "", "", string(it.KeyQuantum), days, "", "", "", ""})
 			}
 			for _, f := range it.Findings {
-				cw.Write([]string{loc, "file", "", string(it.KeyQuantum), string(f.Severity), f.Category, f.Title, f.Detail})
+				cw.Write([]string{loc, "file", "", "", string(it.KeyQuantum), days, string(f.Severity), f.Category, f.Title, f.Detail})
 			}
 		}
 	}
@@ -57,7 +80,17 @@ func writeMarkdown(w io.Writer, r *model.ScanResult) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s report\n\n_%s %s — %s_\n\n", r.Tool, r.Tool, r.Version, r.Started.Format("2006-01-02 15:04 MST"))
 	if len(r.Services) > 0 {
-		b.WriteString("## Summary\n\n| Service | Protocol | Grade | PQ key exchange | Worst finding |\n|---|---|---|---|---|\n")
+		if st := r.Stats; st != nil {
+			b.WriteString("**Counters:** ")
+			fmt.Fprintf(&b, "%d services · PQ key exchange %d · expired certs %d · expiring certs %d", st.Services, st.PQKeyExchange, st.Expired, st.ExpiringSoon)
+			b.WriteString("  \n**TLS versions accepted:** ")
+			var parts []string
+			for _, v := range []string{"TLS 1.3", "TLS 1.2", "TLS 1.1", "TLS 1.0", "SSLv3", "SSLv2"} {
+				parts = append(parts, fmt.Sprintf("%s: %d", v, st.ByTLSVersion[v]))
+			}
+			b.WriteString(strings.Join(parts, " · ") + "\n\n")
+		}
+		b.WriteString("## Summary\n\n| Service | Protocol | Newest version | Grade | PQ key exchange | Cert days | Worst finding |\n|---|---|---|---|---|---|---|\n")
 		for _, s := range r.Services {
 			pq, worst := "", ""
 			if s.Quantum != nil {
@@ -69,12 +102,24 @@ func writeMarkdown(w io.Writer, r *model.ScanResult) error {
 			if s.Error != "" && worst == "" {
 				worst = "error: " + s.Error
 			}
-			fmt.Fprintf(&b, "| %s:%d | %s | %s | %s | %s |\n", mdEsc(s.Host), s.Port, s.Protocol, s.Grade, pq, mdEsc(worst))
+			days := ""
+			if s.CertDaysLeft != nil {
+				days = fmt.Sprint(*s.CertDaysLeft)
+			}
+			grade := s.Grade
+			if s.GradeIfTrusted != "" {
+				grade += " (" + s.GradeIfTrusted + " if trusted)"
+			}
+			fmt.Fprintf(&b, "| %s:%d | %s | %s | %s | %s | %s | %s |\n", mdEsc(s.Host), s.Port, s.Protocol, s.TLSVersion, grade, pq, days, mdEsc(worst))
 		}
 		b.WriteString("\n")
 	}
 	for _, s := range r.Services {
-		fmt.Fprintf(&b, "## %s:%d (%s)", mdEsc(s.Host), s.Port, strings.ToUpper(s.Protocol))
+		fmt.Fprintf(&b, "## %s:%d (%s", mdEsc(s.Host), s.Port, strings.ToUpper(s.Protocol))
+		if s.TLSVersion != "" {
+			b.WriteString(", " + s.TLSVersion)
+		}
+		b.WriteString(")")
 		if s.Grade != "" {
 			fmt.Fprintf(&b, " — grade **%s**", s.Grade)
 		}
@@ -101,6 +146,28 @@ func writeMarkdown(w io.Writer, r *model.ScanResult) error {
 				}
 				b.WriteString("\n")
 			}
+			if len(t.Vulnerabilities) > 0 {
+				b.WriteString("| Vulnerability | CVE | Status | Method | Detail |\n|---|---|---|---|---|\n")
+				for _, v := range t.Vulnerabilities {
+					m := "derived"
+					if v.Active {
+						m = "probed"
+					}
+					fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", mdEsc(v.Name), v.CVE, v.Status, m, mdEsc(v.Detail))
+				}
+				b.WriteString("\n")
+			}
+			if len(t.Simulations) > 0 {
+				b.WriteString("| Client | Protocol | Cipher suite | Key exchange |\n|---|---|---|---|\n")
+				for _, x := range t.Simulations {
+					if x.Error != "" {
+						fmt.Fprintf(&b, "| %s | ✗ | %s | |\n", x.Client, mdEsc(x.Error))
+						continue
+					}
+					fmt.Fprintf(&b, "| %s | %s | `%s` | %s %s |\n", x.Client, x.Protocol, x.Cipher, x.Group, x.Quantum)
+				}
+				b.WriteString("\n")
+			}
 			if len(t.Groups) > 0 {
 				b.WriteString("| Group | Quantum | Strength |\n|---|---|---|\n")
 				for _, g := range t.Groups {
@@ -113,6 +180,41 @@ func writeMarkdown(w io.Writer, r *model.ScanResult) error {
 				for _, c := range ch {
 					mdCert(&b, c)
 				}
+			}
+		}
+		if r := s.RDP; r != nil {
+			fmt.Fprintf(&b, "**RDP:** NLA required %v · standard RDP security %v\n\n| Security layer | Supported | Detail |\n|---|---|---|\n", r.NLARequired, r.StandardSecurity)
+			for _, p := range r.Protocols {
+				fmt.Fprintf(&b, "| %s | %v | %s |\n", p.Name, p.Supported, mdEsc(p.Detail))
+			}
+			b.WriteString("\n")
+		}
+		if k := s.IKE; k != nil {
+			fmt.Fprintf(&b, "**IKE (UDP %d):** IKEv2 %v · IKEv1 main %v · aggressive %v · aggressive+PSK %v · preferred group %s\n\n", k.Port, k.IKEv2, k.IKEv1MainMode, k.IKEv1Aggressive, k.IKEv1AggressivePSK, k.PreferredGroup)
+			b.WriteString("| Type | Transform | Supported | Strength | Quantum |\n|---|---|---|---|---|\n")
+			for _, x := range k.Transforms {
+				fmt.Fprintf(&b, "| %s | %s | %v | %s | %s |\n", x.Type, mdEsc(x.Name), x.Supported, x.Strength, x.Quantum)
+			}
+			b.WriteString("\n")
+		}
+		if d := s.DNS; d != nil {
+			if d.Zone == "" {
+				fmt.Fprintf(&b, "**DNS server:** UDP %v · TCP %v · EDNS %v · recursive %v · open resolver %v · version %s\n\n", d.UDP, d.TCP, d.EDNS, d.Recursive, d.OpenResolver, mdEsc(d.Version))
+			} else {
+				fmt.Fprintf(&b, "**DNSSEC %s:** signed %v · secure chain %v · denial %s\n\n| Record | Tag | Detail |\n|---|---|---|\n", d.Zone, d.Signed, d.Secure, d.Denial)
+				for _, k := range d.Keys {
+					fmt.Fprintf(&b, "| DNSKEY %s | %d | %s %d bits (%s) |\n", k.Role, k.Tag, k.AlgName, k.Bits, k.Strength)
+				}
+				for _, x := range d.DS {
+					fmt.Fprintf(&b, "| DS | %d | %s, matches %v |\n", x.Tag, x.DigestName, x.Matches)
+				}
+				for _, sg := range d.Signatures {
+					fmt.Fprintf(&b, "| RRSIG %s | %d | expires %s (%d days) |\n", sg.Covers, sg.Tag, sg.Expiration.Format("2006-01-02"), sg.DaysLeft)
+				}
+				for _, ns := range d.Nameservers {
+					fmt.Fprintf(&b, "| NS %s | | %s UDP %v TCP %v serial %d |\n", ns.Name, ns.IP, ns.UDP, ns.TCP, ns.Serial)
+				}
+				b.WriteString("\n")
 			}
 		}
 		if h := s.SSH; h != nil {
@@ -131,6 +233,10 @@ func writeMarkdown(w io.Writer, r *model.ScanResult) error {
 				mdCert(&b, hk)
 			}
 		}
+	}
+	for _, m := range r.Mail {
+		fmt.Fprintf(&b, "## Mail domain %s\n\n- **MX:** %s\n- **MTA-STS:** %s %s\n- **TLS-RPT:** %s\n\n", mdEsc(m.Domain), strings.Join(m.MX, ", "), m.MTASTSMode, strings.Join(m.MTASTSMX, " "), mdEsc(m.TLSRPT))
+		mdFindings(&b, m.Findings)
 	}
 	for _, fr := range r.Files {
 		fmt.Fprintf(&b, "## File `%s` (%s, %d bytes)\n\n", mdEsc(fr.Name), fr.Format, fr.Size)

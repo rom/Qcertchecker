@@ -13,9 +13,100 @@ import (
 // and SSH, the two most common certificate/crypto-bearing services.
 var DefaultPorts = []int{22, 443}
 
-// CommonPorts is a broader set of TLS/SSH/STARTTLS service ports, selectable
-// with the "common" keyword.
-var CommonPorts = []int{21, 22, 25, 110, 143, 389, 443, 465, 587, 636, 853, 989, 990, 993, 995, 1443, 2222, 3389, 5222, 5432, 5671, 6443, 8443, 9443}
+// Service names well-known ports that carry TLS (directly or via STARTTLS)
+// or SSH. It drives the "common" and "tls" port keywords and is shown next
+// to the port in reports.
+var Service = map[int]string{
+	21:    "ftp (STARTTLS)",
+	22:    "ssh",
+	25:    "smtp (STARTTLS)",
+	53:    "dns (UDP/TCP)",
+	110:   "pop3 (STARTTLS)",
+	119:   "nntp (STARTTLS)",
+	143:   "imap (STARTTLS)",
+	389:   "ldap (STARTTLS)",
+	443:   "https",
+	465:   "smtps",
+	500:   "ike (UDP)",
+	563:   "nntps",
+	587:   "submission (STARTTLS)",
+	636:   "ldaps",
+	853:   "dns-over-tls",
+	989:   "ftps-data",
+	990:   "ftps",
+	992:   "telnets",
+	993:   "imaps",
+	994:   "ircs",
+	995:   "pop3s",
+	1443:  "https-alt",
+	2083:  "cpanel-https",
+	2087:  "whm-https",
+	2096:  "webmail-https",
+	2222:  "ssh-alt",
+	2376:  "docker-tls",
+	2484:  "oracle-tcps",
+	3269:  "ldaps-gc",
+	3306:  "mysql (STARTTLS)",
+	3389:  "rdp (TLS)",
+	4190:  "managesieve (STARTTLS)",
+	4443:  "https-alt",
+	4500:  "ipsec-nat-t (UDP)",
+	5061:  "sips",
+	5222:  "xmpp-client (STARTTLS)",
+	5223:  "xmpp-client-tls",
+	5269:  "xmpp-server (STARTTLS)",
+	5432:  "postgres (STARTTLS)",
+	5671:  "amqps",
+	5986:  "winrm-https",
+	6443:  "kubernetes-api",
+	6514:  "syslog-tls",
+	6697:  "ircs",
+	8443:  "https-alt",
+	8883:  "mqtts",
+	9093:  "kafka-ssl",
+	9443:  "https-alt",
+	10250: "kubelet",
+	10443: "https-alt",
+}
+
+// CommonPorts is a broad set of the most frequently deployed TLS, STARTTLS
+// and SSH ports, selectable with the "common" keyword.
+var CommonPorts = []int{21, 22, 25, 110, 143, 389, 443, 465, 587, 636, 853, 990, 993, 995,
+	1443, 2222, 3306, 3389, 5222, 5432, 5671, 5986, 6443, 8443, 8883, 9443}
+
+// UDP-only (or DNS) service ports that are not TLS/SSH.
+var nonTLS = map[int]bool{53: true, 500: true, 4500: true}
+
+// TLSPorts returns every TLS, STARTTLS and SSH port ("tls" keyword).
+func TLSPorts() []int {
+	out := make([]int, 0, len(Service))
+	for p := range Service {
+		if !nonTLS[p] {
+			out = append(out, p)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// AllPorts returns every named port, including DNS (53) and IKE (UDP 500,
+// 4500) ("all" keyword).
+func AllPorts() []int {
+	out := make([]int, 0, len(Service))
+	for p := range Service {
+		out = append(out, p)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// Name returns "443/https" style labels, or just the number.
+func Name(port int) string {
+	if s, ok := Service[port]; ok {
+		return strconv.Itoa(port) + "/" + s
+	}
+	return strconv.Itoa(port)
+}
 
 // Parse turns a port spec string into a sorted, de-duplicated list of ports.
 func Parse(spec string) ([]int, error) {

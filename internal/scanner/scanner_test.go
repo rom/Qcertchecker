@@ -59,9 +59,25 @@ func TestRunTLS(t *testing.T) {
 	if s.Quantum.KeyExchange != model.QuantumHybrid {
 		t.Errorf("expected hybrid PQ kex, got %s", s.Quantum.KeyExchange)
 	}
-	// httptest's certificate is for example.com, not 127.0.0.1, and untrusted.
-	if s.Grade != "C" {
-		t.Errorf("grade %s findings %+v", s.Grade, s.Findings)
+	// httptest's certificate is self-signed: graded T, otherwise A+
+	// (TLS 1.2/1.3 only, PQ key exchange) except for missing HSTS → A-.
+	if s.Grade != "T" || s.GradeIfTrusted != "A-" {
+		t.Errorf("grade %s/%s caps %v findings %+v", s.Grade, s.GradeIfTrusted, s.GradeCaps, s.Findings)
+	}
+	if s.TLSVersion != "TLS 1.3" || s.TLS.HTTP == nil || s.TLS.HTTP.Status != 200 {
+		t.Errorf("tls version %q http %+v", s.TLSVersion, s.TLS.HTTP)
+	}
+	vs := map[string]string{}
+	for _, v := range s.TLS.Vulnerabilities {
+		vs[v.ID] = v.Status
+	}
+	for _, id := range []string{"heartbleed", "ccs-injection", "robot", "grease", "version-intolerance", "poodle", "crime", "sweet32"} {
+		if vs[id] != model.VulnNotVulnerable {
+			t.Errorf("%s: %q (all %v)", id, vs[id], vs)
+		}
+	}
+	if len(s.TLS.Simulations) < 10 || s.TLS.Simulations[0].Error != "" || s.TLS.Simulations[0].Group != "X25519MLKEM768" {
+		t.Errorf("simulations %+v", s.TLS.Simulations)
 	}
 }
 

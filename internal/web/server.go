@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rom/qcertchecker/internal/certcache"
 	"github.com/rom/qcertchecker/internal/certfile"
 	"github.com/rom/qcertchecker/internal/certinfo"
 	"github.com/rom/qcertchecker/internal/model"
@@ -69,6 +70,8 @@ type Server struct {
 	HistoryMax int
 	// ScanConfig is applied to every scan (tests inject a dialer).
 	ScanConfig scanner.Config
+	// Cache, when set, records every certificate seen and reports changes.
+	Cache *certcache.Store
 
 	authUser, authPass string
 
@@ -95,6 +98,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/files", s.handleFiles)
 	mux.HandleFunc("GET /api/history", s.handleHistory)
 	mux.HandleFunc("GET /api/download", s.handleDownload)
+	mux.HandleFunc("GET /api/cache", s.handleCacheList)
+	mux.HandleFunc("GET /api/cache/pem", s.handleCachePEM)
+	mux.HandleFunc("POST /api/cache/{action}", s.handleCacheAction)
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": version.String()})
 	})
@@ -187,13 +193,33 @@ func (s *Server) find(id string) *job {
 }
 
 type scanRequest struct {
-	Targets    string `json:"targets"`
-	Ports      string `json:"ports"`
-	Protocol   string `json:"protocol"`
-	StartTLS   string `json:"starttls"`
-	SNI        string `json:"sni"`
-	Mode       string `json:"mode"`
-	TimeoutSec int    `json:"timeoutSec"`
+	Targets        string   `json:"targets"`
+	Ports          string   `json:"ports"`
+	Protocol       string   `json:"protocol"`
+	StartTLS       string   `json:"starttls"`
+	SNI            string   `json:"sni"`
+	Mode           string   `json:"mode"`
+	TimeoutSec     int      `json:"timeoutSec"`
+	Concurrency    int      `json:"concurrency"`
+	ExpiryWarnDays int      `json:"expiryWarnDays"`
+	ExpiryCritDays int      `json:"expiryCritDays"`
+	Safe           bool     `json:"safe"`
+	NoCache        bool     `json:"noCache"`
+	Disable        []string `json:"disable"`
+	Resolver       string   `json:"resolver"`
+}
+
+// MaxConcurrency caps the parallel workers a GUI user may request.
+const MaxConcurrency = 256
+
+func expiryLimits(warn, crit int) (int, int, error) {
+	if warn < 0 || crit < 0 || warn > 3650 || crit > 3650 {
+		return 0, 0, fmt.Errorf("expiry limits must be between 0 and 3650 days")
+	}
+	if warn > 0 && crit > warn {
+		return 0, 0, fmt.Errorf("expiry hard limit (%d) must not exceed the soft limit (%d)", crit, warn)
+	}
+	return warn, crit, nil
 }
 
 func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +237,35 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	cfg.Quick = req.Mode == "quick"
 	if req.TimeoutSec > 0 && req.TimeoutSec <= 120 {
 		cfg.Timeout = time.Duration(req.TimeoutSec) * time.Second
+	}
+	cfg.Safe = req.Safe
+	for _, d := range req.Disable {
+		ok := false
+		for _, c := range scanner.Checks {
+			if c == d {
+				ok = true
+			}
+		}
+		if !ok {
+			errJSON(w, http.StatusBadRequest, "unknown check %q", d)
+			return
+		}
+	}
+	cfg.Disable = append(append([]string(nil), s.ScanConfig.Disable...), req.Disable...)
+	if req.Resolver != "" {
+		cfg.Resolver = strings.TrimSpace(req.Resolver)
+	}
+	if req.Concurrency != 0 {
+		if req.Concurrency < 1 || req.Concurrency > MaxConcurrency {
+			errJSON(w, http.StatusBadRequest, "concurrency must be between 1 and %d", MaxConcurrency)
+			return
+		}
+		cfg.Concurrency = req.Concurrency
+	}
+	var err error
+	if cfg.ExpiryWarnDays, cfg.ExpiryCritDays, err = expiryLimits(req.ExpiryWarnDays, req.ExpiryCritDays); err != nil {
+		errJSON(w, http.StatusBadRequest, "%v", err)
+		return
 	}
 	switch cfg.Protocol {
 	case "", "auto", "tls", "ssh":
@@ -250,10 +305,20 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 				j.Done++
 				cp := *j.Result
 				cp.Services = append(append([]model.ServiceResult(nil), cp.Services...), sr)
+				cp.Finalize()
 				j.Result = &cp
 				j.mu.Unlock()
 			},
 		})
+		if res != nil && s.Cache != nil && !req.NoCache && ctx.Err() == nil {
+			s.Cache.Apply(res, time.Now())
+			res.Finalize()
+			if err := s.Cache.Save(); err != nil {
+				j.mu.Lock()
+				j.Log = append(j.Log, "certificate cache: "+err.Error())
+				j.mu.Unlock()
+			}
+		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
 		if res != nil {
@@ -320,7 +385,14 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := &model.ScanResult{Tool: version.Name, Version: version.Version, Started: time.Now().UTC()}
-	opts := certinfo.Options{Now: s.ScanConfig.Now}
+	warn, _ := strconv.Atoi(r.FormValue("expiryWarnDays"))
+	crit, _ := strconv.Atoi(r.FormValue("expiryCritDays"))
+	warn, crit, err := expiryLimits(warn, crit)
+	if err != nil {
+		errJSON(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	opts := certinfo.Options{Now: s.ScanConfig.Now, ExpiryWarnDays: warn, ExpiryCritDays: crit}
 	var names []string
 	if r.MultipartForm != nil {
 		for _, fh := range r.MultipartForm.File["files"] {
@@ -348,6 +420,11 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res.Finished = time.Now().UTC()
+	if s.Cache != nil && r.FormValue("noCache") != "true" {
+		s.Cache.Apply(res, time.Now())
+		s.Cache.Save()
+	}
+	res.Finalize()
 	j := s.newJob("files")
 	j.mu.Lock()
 	j.Status, j.Result, j.Total, j.Done = "done", res, len(res.Files), len(res.Files)
@@ -424,4 +501,88 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="qcertchecker-%s.%s"`, j.ID, ext))
 	report.Write(w, res, format, false)
+}
+
+type cacheEntryView struct {
+	certcache.Entry
+	HasPEM bool `json:"hasPem"`
+}
+
+func (s *Server) handleCacheList(w http.ResponseWriter, r *http.Request) {
+	if s.Cache == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "entries": []any{}, "excludes": []string{}})
+		return
+	}
+	var out []cacheEntryView
+	for _, e := range s.Cache.Entries() {
+		v := cacheEntryView{Entry: e, HasPEM: e.PEM != ""}
+		v.PEM = ""
+		out = append(out, v)
+	}
+	if out == nil {
+		out = []cacheEntryView{}
+	}
+	ex := s.Cache.Excludes()
+	if ex == nil {
+		ex = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "path": s.Cache.Path(), "entries": out, "excludes": ex})
+}
+
+func (s *Server) handleCachePEM(w http.ResponseWriter, r *http.Request) {
+	if s.Cache == nil {
+		errJSON(w, http.StatusNotFound, "certificate cache disabled")
+		return
+	}
+	key := r.URL.Query().Get("key")
+	for _, e := range s.Cache.Entries() {
+		if e.Key == key && e.PEM != "" {
+			w.Header().Set("Content-Type", "application/x-pem-file")
+			w.Header().Set("Content-Disposition", `attachment; filename="certificate.pem"`)
+			io.WriteString(w, e.PEM)
+			return
+		}
+	}
+	errJSON(w, http.StatusNotFound, "no cached PEM for that key")
+}
+
+// handleCacheAction implements POST /api/cache/{drop,clear,exclude,unexclude}
+// with body {"pattern": "..."}.
+func (s *Server) handleCacheAction(w http.ResponseWriter, r *http.Request) {
+	if s.Cache == nil {
+		errJSON(w, http.StatusNotFound, "certificate cache disabled")
+		return
+	}
+	var req struct {
+		Pattern string `json:"pattern"`
+	}
+	json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	req.Pattern = strings.TrimSpace(req.Pattern)
+	out := map[string]any{"ok": true}
+	switch r.PathValue("action") {
+	case "drop":
+		if req.Pattern == "" {
+			errJSON(w, http.StatusBadRequest, "pattern required")
+			return
+		}
+		out["dropped"] = s.Cache.Drop(req.Pattern)
+	case "clear":
+		out["dropped"] = s.Cache.Clear()
+	case "exclude":
+		if req.Pattern == "" {
+			errJSON(w, http.StatusBadRequest, "pattern required")
+			return
+		}
+		out["dropped"] = s.Cache.AddExclude(req.Pattern)
+	case "unexclude":
+		out["ok"] = s.Cache.RemoveExclude(req.Pattern)
+	default:
+		errJSON(w, http.StatusNotFound, "unknown cache action")
+		return
+	}
+	if err := s.Cache.Save(); err != nil {
+		errJSON(w, http.StatusInternalServerError, "saving cache: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }

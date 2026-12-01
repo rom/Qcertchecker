@@ -29,6 +29,13 @@ func sample() *model.ScanResult {
 			{Host: "ssh.example.com", Port: 22, Protocol: "ssh", Grade: "A",
 				SSH: &model.SSHResult{Banner: "SSH-2.0-OpenSSH_9.9", KexAlgorithms: []model.SSHAlgorithm{{Name: "mlkem768x25519-sha256", Strength: "strong", Quantum: model.QuantumHybrid}}, HostKeys: []model.CertInfo{{Kind: "ssh-public-key", KeyAlgorithm: "Ed25519"}}}},
 			{Host: "down.example.com", Port: 443, Protocol: "closed", Error: "connection refused"},
+			{Host: "rdp.example.com", Port: 3389, Protocol: "rdp", RDP: &model.RDPResult{StandardSecurity: true, Protocols: []model.RDPProtocol{{Name: "Standard RDP security", Supported: true}}}},
+			{Host: "vpn.example.com", Port: 4500, Protocol: "ike", IKE: &model.IKEResult{Port: 4500, NATT: true, IKEv2: true, PreferredGroup: "Curve25519",
+				Transforms: []model.IKETransform{{Type: "addke", Name: "ML-KEM-768 (additional key exchange)", Supported: true, Strength: "strong", Quantum: model.QuantumSafe}}}},
+			{Host: "ns.example.com", Port: 53, Protocol: "dns", DNS: &model.DNSResult{UDP: true, Recursive: true, OpenResolver: true}},
+			{Host: "example.com", Port: 53, Protocol: "dnssec", DNS: &model.DNSResult{Zone: "example.com", Signed: true, Denial: "NSEC3", NSEC3Iter: 5,
+				Keys: []model.DNSKey{{Tag: 1, Role: "KSK", AlgName: "ECDSAP256SHA256", Bits: 256, Strength: "strong"}}, DS: []model.DNSDS{{Tag: 1, DigestName: "SHA-256"}},
+				Signatures: []model.DNSSig{{Covers: "SOA", Tag: 1, Expiration: na, DaysLeft: 3}}, Nameservers: []model.DNSNameserver{{Name: "ns1", UDP: true, Serial: 7}}}},
 		},
 		Files: []model.FileResult{{Name: "a.pem", Size: 10, Format: "PEM", Items: []model.CertInfo{cert}, Errors: []string{"bad block"}}},
 	}
@@ -48,14 +55,14 @@ func TestAllFormats(t *testing.T) {
 		switch f {
 		case "json":
 			var back model.ScanResult
-			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 3 {
+			if err := json.Unmarshal(b.Bytes(), &back); err != nil || len(back.Services) != 7 {
 				t.Fatalf("json roundtrip: %v", err)
 			}
 		case "html":
 			if strings.Contains(out, "<script>x</script>") {
 				t.Fatal("html not escaped")
 			}
-			if !strings.Contains(out, "X25519MLKEM768") || !strings.Contains(out, "mlkem768x25519-sha256") {
+			if !strings.Contains(out, "X25519MLKEM768") || !strings.Contains(out, "mlkem768x25519-sha256") || !strings.Contains(out, "DNSSEC: example.com") || !strings.Contains(out, "NAT-T") || !strings.Contains(out, "RDP security negotiation") {
 				t.Fatal("html missing content")
 			}
 		case "pdf":
@@ -67,7 +74,7 @@ func TestAllFormats(t *testing.T) {
 				t.Fatal("csv content")
 			}
 		case "md":
-			if !strings.Contains(out, "| example.com:443 | tls | B |") {
+			if !strings.Contains(out, "| example.com:443 | tls |  | B |") {
 				t.Fatalf("md summary:\n%s", out)
 			}
 		}
