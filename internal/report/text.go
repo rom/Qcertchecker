@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rom/qcertchecker/internal/i18n"
 	"github.com/rom/qcertchecker/internal/model"
 )
 
@@ -35,6 +36,15 @@ func ContentType(format string) (string, string) {
 
 // Write renders r in the given format.
 func Write(w io.Writer, r *model.ScanResult, format string, color bool) error {
+	return WriteLang(w, r, format, color, "en")
+}
+
+// WriteLang renders r in the given format and language ("en", "sv").
+// Labels, enum values and finding titles are translated; finding details
+// and server-provided strings stay in English. JSON and CSV are always
+// machine-readable English.
+func WriteLang(w io.Writer, r *model.ScanResult, format string, color bool, lang string) error {
+	lang = i18n.Normalize(lang)
 	if r.Stats == nil {
 		r.Finalize()
 	}
@@ -46,14 +56,14 @@ func Write(w io.Writer, r *model.ScanResult, format string, color bool) error {
 	case "csv":
 		return writeCSV(w, r)
 	case "md", "markdown":
-		return writeMarkdown(w, r)
+		return writeMarkdown(w, r, lang)
 	case "html":
-		return writeHTML(w, r)
+		return writeHTML(w, r, lang)
 	case "pdf":
-		_, err := w.Write(PDF(r))
+		_, err := w.Write(PDFLang(r, lang))
 		return err
 	case "text", "txt", "":
-		return writeText(w, r, color)
+		return writeText(w, r, color, lang)
 	}
 	return fmt.Errorf("unknown format %q (want %s)", format, strings.Join(Formats, ", "))
 }
@@ -76,8 +86,16 @@ const (
 type tw struct {
 	w     io.Writer
 	color bool
+	lang  string
 	err   error
 }
+
+// l translates a label or format string.
+func (t *tw) l(s string) string { return i18n.T(t.lang, s) }
+
+// on / yn render translated yes/no/— values.
+func (t *tw) on(b bool) string  { return t.l(onOff(b)) }
+func (t *tw) yn(b *bool) string { return t.l(yn(b)) }
 
 func (t *tw) c(code, s string) string {
 	if !t.color || code == "" {
@@ -181,41 +199,41 @@ func yn(b *bool) string {
 	return "no"
 }
 
-func writeText(w io.Writer, r *model.ScanResult, color bool) error {
-	t := &tw{w: w, color: color}
-	t.f("%s %s — %s\n", t.c(cBold, r.Tool), r.Version, r.Started.Format(time.RFC3339))
+func writeText(w io.Writer, r *model.ScanResult, color bool, lang string) error {
+	t := &tw{w: w, color: color, lang: lang}
+	t.f(t.l("%s %s — %s\n"), t.c(cBold, r.Tool), r.Version, r.Started.Format(time.RFC3339))
 	for _, s := range r.Services {
 		textService(t, s)
 	}
 	for _, m := range r.Mail {
-		t.f("\n%s %s\n", t.c(cBold, "══ Mail domain"), t.c(cBold, m.Domain))
+		t.f(t.l("\n%s %s\n"), t.c(cBold, t.l("══ Mail domain")), t.c(cBold, m.Domain))
 		if m.Error != "" {
-			t.f("  %s %s\n", t.c(cRed, "error:"), m.Error)
+			t.f(t.l("  %s %s\n"), t.c(cRed, t.l("error:")), m.Error)
 		}
 		if len(m.MX) > 0 {
-			t.f("  MX: %s\n", strings.Join(m.MX, ", "))
+			t.f(t.l("  MX: %s\n"), strings.Join(m.MX, ", "))
 		}
 		if m.MTASTSTXT != "" {
-			t.f("  MTA-STS: mode %s, mx %s, max_age %dd (%s)\n", m.MTASTSMode, strings.Join(m.MTASTSMX, " "), m.MTASTSMaxAge/86400, m.MTASTSTXT)
+			t.f(t.l("  MTA-STS: mode %s, mx %s, max_age %dd (%s)\n"), m.MTASTSMode, strings.Join(m.MTASTSMX, " "), m.MTASTSMaxAge/86400, m.MTASTSTXT)
 		}
 		if m.TLSRPT != "" {
-			t.f("  TLS-RPT: %s\n", m.TLSRPT)
+			t.f(t.l("  TLS-RPT: %s\n"), m.TLSRPT)
 		}
 		for _, f := range m.Findings {
 			textFinding(t, f, "    ")
 		}
 	}
 	for _, fr := range r.Files {
-		t.f("\n%s %s (%d bytes", t.c(cBold, "══ File"), t.c(cBold, fr.Name), fr.Size)
+		t.f(t.l("\n%s %s (%d bytes"), t.c(cBold, t.l("══ File")), t.c(cBold, fr.Name), fr.Size)
 		if fr.Format != "" {
-			t.f(", %s", fr.Format)
+			t.f(t.l(", %s"), fr.Format)
 		}
-		t.f(")\n")
+		t.f("%s", t.l(")\n"))
 		for _, e := range fr.Errors {
-			t.f("  %s %s\n", t.c(cRed, "error:"), e)
+			t.f(t.l("  %s %s\n"), t.c(cRed, t.l("error:")), e)
 		}
 		for i, it := range fr.Items {
-			t.f("\n  %s\n", t.c(cBold, fmt.Sprintf("[%d] %s", i+1, kindLabel(it.Kind))))
+			t.f(t.l("\n  %s\n"), t.c(cBold, fmt.Sprintf("[%d] %s", i+1, t.l(kindLabel(it.Kind)))))
 			textCert(t, it, "    ")
 		}
 	}
@@ -252,8 +270,8 @@ func kindLabel(k string) string {
 }
 
 func textSummary(t *tw, r *model.ScanResult) {
-	t.f("\n%s\n", t.c(cBold, "══ Summary"))
-	t.f("  %-5s %-34s %-6s %-8s %-19s %-7s %s\n", "Grade", "Service", "Proto", "Newest", "PQ key exchange", "Cert", "Note")
+	t.f(t.l("\n%s\n"), t.c(cBold, t.l("══ Summary")))
+	t.f(t.l("  %-5s %-34s %-6s %-8s %-19s %-7s %s\n"), t.l("Grade"), t.l("Service"), t.l("Proto"), t.l("Newest"), t.l("PQ key exchange"), t.l("Cert"), t.l("Note"))
 	for _, s := range r.Services {
 		kx := "-"
 		if s.Quantum != nil {
@@ -269,71 +287,71 @@ func textSummary(t *tw, r *model.ScanResult) {
 		}
 		note := s.Error
 		if note == "" && len(s.Findings) > 0 && s.Findings[0].Severity.Rank() >= model.SevMedium.Rank() {
-			note = s.Findings[0].Title
+			note = i18n.Title(t.lang, s.Findings[0].Title)
 		}
 		ver := s.TLSVersion
 		if ver == "" {
 			ver = "-"
 		}
-		t.f("  %-5s %-34s %-6s %-8s %-19s %-7s %s\n", t.c(gradeColor(g), g), fmt.Sprintf("%s:%d", s.Host, s.Port), s.Protocol,
-			t.c(versionColor(ver), ver), t.c(quantumColor(model.Quantum(kx)), kx), days, note)
+		t.f(t.l("  %-5s %-34s %-6s %-8s %-19s %-7s %s\n"), t.c(gradeColor(g), g), fmt.Sprintf("%s:%d", s.Host, s.Port), t.l(s.Protocol),
+			t.c(versionColor(ver), ver), t.c(quantumColor(model.Quantum(kx)), t.l(kx)), days, note)
 	}
 	if st := r.Stats; st != nil {
-		t.f("\n  %s %d services", t.c(cBold, "Counters:"), st.Services)
+		t.f(t.l("\n  %s %d services"), t.c(cBold, t.l("Counters:")), st.Services)
 		for _, p := range []string{"tls", "ssh", "closed", "unknown"} {
 			if n := st.ByProtocol[p]; n > 0 {
-				t.f(", %d %s", n, p)
+				t.f(t.l(", %d %s"), n, p)
 			}
 		}
-		t.f("\n  TLS versions accepted:")
+		t.f("%s", t.l("\n  TLS versions accepted:"))
 		for _, v := range []string{"TLS 1.3", "TLS 1.2", "TLS 1.1", "TLS 1.0", "SSLv3", "SSLv2"} {
 			n := st.ByTLSVersion[v]
 			col := ""
 			if n > 0 {
 				col = versionColor(v)
 			}
-			t.f("  %s", t.c(col, fmt.Sprintf("%s: %d", v, n)))
+			t.f(t.l("  %s"), t.c(col, fmt.Sprintf("%s: %d", v, n)))
 		}
-		t.f("\n  Newest version per service:")
+		t.f("%s", t.l("\n  Newest version per service:"))
 		for _, v := range []string{"TLS 1.3", "TLS 1.2", "TLS 1.1", "TLS 1.0", "SSLv3", "SSLv2"} {
 			if n := st.ByBestTLS[v]; n > 0 {
-				t.f("  %s: %d", v, n)
+				t.f(t.l("  %s: %d"), v, n)
 			}
 		}
-		t.f("\n  Grades:")
+		t.f("%s", t.l("\n  Grades:"))
 		for _, g := range []string{"A+", "A", "A-", "B", "C", "D", "E", "F", "T", "M"} {
 			if n := st.ByGrade[g]; n > 0 {
-				t.f("  %s: %d", t.c(gradeColor(g), g), n)
+				t.f(t.l("  %s: %d"), t.c(gradeColor(g), g), n)
 			}
 		}
-		t.f("\n  PQ key exchange: %d/%d   Expired certificates: %d   Expiring (within limits): %d\n", st.PQKeyExchange, st.ByProtocol["tls"]+st.ByProtocol["ssh"], st.Expired, st.ExpiringSoon)
+		t.f(t.l("\n  PQ key exchange: %d/%d   Expired certificates: %d   Expiring (within limits): %d\n"), st.PQKeyExchange, st.ByProtocol["tls"]+st.ByProtocol["ssh"], st.Expired, st.ExpiringSoon)
 		if len(st.Vulnerable) > 0 {
 			var parts []string
 			for name, n := range st.Vulnerable {
 				parts = append(parts, fmt.Sprintf("%s: %d", name, n))
 			}
 			sort.Strings(parts)
-			t.f("  Vulnerable services: %s\n", strings.Join(parts, ", "))
+			t.f(t.l("  Vulnerable services: %s\n"), strings.Join(parts, ", "))
 		}
 	}
 }
 
 func textService(t *tw, s model.ServiceResult) {
-	t.f("\n%s %s:%d", t.c(cBold, "══"), t.c(cBold, s.Host), s.Port)
+	t.f(t.l("\n%s %s:%d"), t.c(cBold, t.l("══")), t.c(cBold, s.Host), s.Port)
 	if s.Service != "" {
-		t.f("/%s", s.Service)
+		t.f(t.l("/%s"), s.Service)
 	}
 	if s.IP != "" && s.IP != s.Host {
-		t.f(" (%s)", s.IP)
+		t.f(t.l(" (%s)"), s.IP)
 	}
-	t.f(" — %s", strings.ToUpper(s.Protocol))
+	t.f(t.l(" — %s"), strings.ToUpper(s.Protocol))
 	if s.TLSVersion != "" {
-		t.f(" %s", t.c(cBold+versionColor(s.TLSVersion), s.TLSVersion))
+		t.f(t.l(" %s"), t.c(cBold+versionColor(s.TLSVersion), s.TLSVersion))
 	}
 	if s.Grade != "" {
-		t.f("  grade %s", t.c(cBold+gradeColor(s.Grade), s.Grade))
+		t.f(t.l("  grade %s"), t.c(cBold+gradeColor(s.Grade), s.Grade))
 		if s.GradeIfTrusted != "" {
-			t.f(" (%s if trusted)", s.GradeIfTrusted)
+			t.f(t.l(" (%s if trusted)"), s.GradeIfTrusted)
 		}
 	}
 	if s.CertDaysLeft != nil {
@@ -343,25 +361,29 @@ func textService(t *tw, s model.ServiceResult) {
 		} else if expiryWarned(s.Findings) {
 			col = cYellow
 		}
-		t.f("  cert %s", t.c(col, fmt.Sprintf("%dd", *s.CertDaysLeft)))
+		t.f(t.l("  cert %s"), t.c(col, fmt.Sprintf("%dd", *s.CertDaysLeft)))
 	}
-	t.f("  [%s]\n", s.Duration)
+	t.f(t.l("  [%s]\n"), s.Duration)
 	if len(s.GradeCaps) > 0 {
-		t.f("  %s %s\n", t.c(cDim, "Grade limited by:"), strings.Join(s.GradeCaps, "; "))
+		caps := make([]string, len(s.GradeCaps))
+		for i, c := range s.GradeCaps {
+			caps[i] = i18n.Title(t.lang, c)
+		}
+		t.f(t.l("  %s %s\n"), t.c(cDim, t.l("Grade limited by:")), strings.Join(caps, "; "))
 	}
 	if s.Error != "" {
-		t.f("  %s %s\n", t.c(cRed, "error:"), s.Error)
+		t.f(t.l("  %s %s\n"), t.c(cRed, t.l("error:")), s.Error)
 	}
 	if s.Quantum != nil {
 		na := func(q model.Quantum) string {
 			if q == "" {
-				return "n/a"
+				return t.l("n/a")
 			}
-			return string(q)
+			return t.l(string(q))
 		}
-		t.f("  Quantum readiness: key exchange %s, authentication %s\n    %s\n",
+		t.f(t.l("  Quantum readiness: key exchange %s, authentication %s\n    %s\n"),
 			t.c(quantumColor(s.Quantum.KeyExchange), na(s.Quantum.KeyExchange)),
-			t.c(quantumColor(s.Quantum.Authentication), na(s.Quantum.Authentication)), s.Quantum.Verdict)
+			t.c(quantumColor(s.Quantum.Authentication), na(s.Quantum.Authentication)), t.l(s.Quantum.Verdict))
 	}
 	if s.RDP != nil {
 		textRDP(t, s.RDP)
@@ -379,7 +401,7 @@ func textService(t *tw, s model.ServiceResult) {
 		textDNS(t, s.DNS)
 	}
 	if len(s.Findings) > 0 {
-		t.f("  %s\n", t.c(cBold, "Findings"))
+		t.f(t.l("  %s\n"), t.c(cBold, t.l("Findings")))
 		for _, f := range s.Findings {
 			textFinding(t, f, "    ")
 		}
@@ -387,21 +409,21 @@ func textService(t *tw, s model.ServiceResult) {
 }
 
 func textFinding(t *tw, f model.Finding, indent string) {
-	t.f("%s%s %s", indent, t.c(sevColor(f.Severity), fmt.Sprintf("%-8s", strings.ToUpper(string(f.Severity)))), f.Title)
+	t.f("%s%s %s", indent, t.c(sevColor(f.Severity), fmt.Sprintf("%-8s", t.l(strings.ToUpper(string(f.Severity))))), i18n.Title(t.lang, f.Title))
 	if f.Detail != "" {
-		t.f(" %s", t.c(cDim, "— "+f.Detail))
+		t.f(t.l(" %s"), t.c(cDim, "— "+f.Detail))
 	}
-	t.f("\n")
+	t.f("%s", t.l("\n"))
 }
 
 func textTLS(t *tw, r *model.TLSResult) {
 	if r.StartTLS != "" {
-		t.f("  STARTTLS: %s\n", r.StartTLS)
+		t.f(t.l("  STARTTLS: %s\n"), r.StartTLS)
 	}
 	if r.SNI != "" {
-		t.f("  SNI: %s\n", r.SNI)
+		t.f(t.l("  SNI: %s\n"), r.SNI)
 	}
-	t.f("  %s ", t.c(cBold, "Protocols:"))
+	t.f(t.l("  %s "), t.c(cBold, t.l("Protocols:")))
 	for _, p := range r.Protocols {
 		col := cDim
 		mark := "-"
@@ -412,11 +434,11 @@ func textTLS(t *tw, r *model.TLSResult) {
 				col = cRed
 			}
 		}
-		t.f(" %s", t.c(col, mark+p.Name))
+		t.f(t.l(" %s"), t.c(col, mark+p.Name))
 	}
-	t.f("\n")
+	t.f("%s", t.l("\n"))
 	if len(r.CipherSuites) > 0 {
-		t.f("  %s\n", t.c(cBold, "Cipher suites:"))
+		t.f(t.l("  %s\n"), t.c(cBold, t.l("Cipher suites:")))
 		last := ""
 		for _, cs := range r.CipherSuites {
 			if cs.Protocol != last {
@@ -424,40 +446,40 @@ func textTLS(t *tw, r *model.TLSResult) {
 				ord := ""
 				if o, ok := r.ServerOrder[cs.Protocol]; ok {
 					if o {
-						ord = " (server order)"
+						ord = t.l(" (server order)")
 					} else {
-						ord = " (client order)"
+						ord = t.l(" (client order)")
 					}
 				}
-				t.f("    %s%s\n", t.c(cBold, cs.Protocol), ord)
+				t.f(t.l("    %s%s\n"), t.c(cBold, cs.Protocol), ord)
 			}
-			t.f("      %-48s %-11s %s", cs.Name, t.c(strengthColor(cs.Strength), cs.Strength), cs.KexDetail)
+			t.f(t.l("      %-48s %-11s %s"), cs.Name, t.c(strengthColor(cs.Strength), t.l(cs.Strength)), cs.KexDetail)
 			if cs.Note != "" {
-				t.f(" %s", t.c(cDim, "("+cs.Note+")"))
+				t.f(t.l(" %s"), t.c(cDim, "("+cs.Note+")"))
 			}
-			t.f("\n")
+			t.f("%s", t.l("\n"))
 		}
 	}
 	if len(r.Groups) > 0 {
-		t.f("  %s\n", t.c(cBold, "Key exchange groups (server preference order):"))
+		t.f(t.l("  %s\n"), t.c(cBold, t.l("Key exchange groups (server preference order):")))
 		for _, g := range r.Groups {
-			t.f("      %-24s %-20s %-10s %s\n", g.Name, t.c(quantumColor(g.Quantum), string(g.Quantum)), t.c(strengthColor(g.Strength), g.Strength), g.Protocol)
+			t.f(t.l("      %-24s %-20s %-10s %s\n"), g.Name, t.c(quantumColor(g.Quantum), t.l(string(g.Quantum))), t.c(strengthColor(g.Strength), t.l(g.Strength)), g.Protocol)
 		}
 	}
 	if len(r.SigSchemes) > 0 {
-		t.f("  Signature schemes (TLS 1.2): %s\n", strings.Join(r.SigSchemes, ", "))
+		t.f(t.l("  Signature schemes (TLS 1.2): %s\n"), strings.Join(r.SigSchemes, ", "))
 	}
-	t.f("  Secure renegotiation: %s  Compression: %s  Fallback SCSV: %s  Ext. master secret: %s\n",
-		yn(r.SecureReneg), yn(r.Compression), yn(r.FallbackSCSV), yn(r.ExtMasterSec))
-	t.f("  Session tickets: %s  Heartbeat: %s  OCSP stapling: %s  ALPN: %s\n",
-		yn(r.SessionTicket), yn(r.Heartbeat), yn(&r.OCSPStapled), strings.Join(r.ALPN, ","))
+	t.f(t.l("  Secure renegotiation: %s  Compression: %s  Fallback SCSV: %s  Ext. master secret: %s\n"),
+		t.yn(r.SecureReneg), t.yn(r.Compression), t.yn(r.FallbackSCSV), t.yn(r.ExtMasterSec))
+	t.f(t.l("  Session tickets: %s  Heartbeat: %s  OCSP stapling: %s  ALPN: %s\n"),
+		t.yn(r.SessionTicket), t.yn(r.Heartbeat), t.yn(&r.OCSPStapled), strings.Join(r.ALPN, ","))
 	if h := r.HTTP; h != nil {
 		if h.Error != "" {
-			t.f("  HTTP: %s\n", t.c(cDim, h.Error))
+			t.f(t.l("  HTTP: %s\n"), t.c(cDim, h.Error))
 		} else {
-			hsts := "none"
+			hsts := t.l("none")
 			if h.HSTS != "" {
-				hsts = fmt.Sprintf("max-age %dd", h.HSTSMaxAge/86400)
+				hsts = fmt.Sprintf(t.l("max-age %dd"), h.HSTSMaxAge/86400)
 				if h.HSTSSubdomains {
 					hsts += ", includeSubDomains"
 				}
@@ -467,168 +489,168 @@ func textTLS(t *tw, r *model.TLSResult) {
 			}
 			enc := h.ContentEncoding
 			if enc == "" {
-				enc = "none"
+				enc = t.l("none")
 			}
-			t.f("  HTTP: status %d  HSTS: %s  compression: %s  server: %s\n", h.Status, hsts, enc, h.Server)
+			t.f(t.l("  HTTP: status %d  HSTS: %s  compression: %s  server: %s\n"), h.Status, hsts, enc, h.Server)
 		}
 	}
 	if len(r.Vulnerabilities) > 0 {
-		t.f("  %s\n", t.c(cBold, "Vulnerabilities:"))
+		t.f(t.l("  %s\n"), t.c(cBold, t.l("Vulnerabilities:")))
 		for _, v := range r.Vulnerabilities {
-			kind := "derived"
+			kind := t.l("derived")
 			if v.Active {
-				kind = "probed"
+				kind = t.l("probed")
 			}
-			name := v.Name
+			name := t.l(v.Name)
 			if v.CVE != "" {
 				name += " (" + v.CVE + ")"
 			}
-			t.f("      %-16s %-52s %-8s %s\n", t.c(vulnColor(v.Status), v.Status), name, kind, t.c(cDim, v.Detail))
+			t.f(t.l("      %-16s %-52s %-8s %s\n"), t.c(vulnColor(v.Status), t.l(v.Status)), name, kind, t.c(cDim, v.Detail))
 		}
 	}
 	if len(r.Simulations) > 0 {
-		t.f("  %s\n", t.c(cBold, "Client simulations:"))
+		t.f(t.l("  %s\n"), t.c(cBold, t.l("Client simulations:")))
 		for _, sim := range r.Simulations {
 			if sim.Error != "" {
-				t.f("      %-34s %s\n", sim.Client, t.c(cRed, sim.Error))
+				t.f(t.l("      %-34s %s\n"), sim.Client, t.c(cRed, sim.Error))
 				continue
 			}
-			t.f("      %-34s %-8s %-46s %s\n", sim.Client, sim.Protocol, sim.Cipher, t.c(quantumColor(sim.Quantum), sim.Group))
+			t.f(t.l("      %-34s %-8s %-46s %s\n"), sim.Client, sim.Protocol, sim.Cipher, t.c(quantumColor(sim.Quantum), sim.Group))
 		}
 	}
-	t.f("  Chain trusted: %s  Hostname match: %s", yn(r.ChainTrusted), yn(r.HostnameMatch))
+	t.f(t.l("  Chain trusted: %s  Hostname match: %s"), t.yn(r.ChainTrusted), t.yn(r.HostnameMatch))
 	if r.ChainError != "" {
-		t.f("  %s", t.c(cDim, "("+r.ChainError+")"))
+		t.f(t.l("  %s"), t.c(cDim, "("+r.ChainError+")"))
 	}
-	t.f("\n")
+	t.f("%s", t.l("\n"))
 	for ci, ch := range r.Chains {
-		t.f("  %s\n", t.c(cBold, fmt.Sprintf("Certificate chain %d:", ci+1)))
+		t.f(t.l("  %s\n"), t.c(cBold, fmt.Sprintf(t.l("Certificate chain %d:"), ci+1)))
 		for _, c := range ch {
-			t.f("    %s\n", t.c(cMag, fmt.Sprintf("#%d %s", c.ChainIndex, c.Subject)))
+			t.f(t.l("    %s\n"), t.c(cMag, fmt.Sprintf("#%d %s", c.ChainIndex, c.Subject)))
 			textCert(t, c, "      ")
 		}
 	}
 }
 
 func textSSH(t *tw, r *model.SSHResult) {
-	t.f("  Banner: %s\n", r.Banner)
-	t.f("  Strict KEX (Terrapin fix): %v\n", r.StrictKex)
+	t.f(t.l("  Banner: %s\n"), r.Banner)
+	t.f(t.l("  Strict KEX (Terrapin fix): %v\n"), r.StrictKex)
 	list := func(title string, algs []model.SSHAlgorithm) {
-		t.f("  %s\n", t.c(cBold, title))
+		t.f(t.l("  %s\n"), t.c(cBold, title))
 		for _, a := range algs {
-			t.f("      %-44s %-11s %-20s %s\n", a.Name, t.c(strengthColor(a.Strength), a.Strength), t.c(quantumColor(a.Quantum), string(a.Quantum)), t.c(cDim, a.Note))
+			t.f(t.l("      %-44s %-11s %-20s %s\n"), a.Name, t.c(strengthColor(a.Strength), t.l(a.Strength)), t.c(quantumColor(a.Quantum), t.l(string(a.Quantum))), t.c(cDim, a.Note))
 		}
 	}
-	list("Key exchange:", r.KexAlgorithms)
-	list("Host key algorithms:", r.HostKeyAlgs)
-	list("Ciphers:", r.Ciphers)
-	list("MACs:", r.MACs)
+	list(t.l("Key exchange:"), r.KexAlgorithms)
+	list(t.l("Host key algorithms:"), r.HostKeyAlgs)
+	list(t.l("Ciphers:"), r.Ciphers)
+	list(t.l("MACs:"), r.MACs)
 	if len(r.Compression) > 0 {
-		t.f("  Compression: %s\n", strings.Join(r.Compression, ", "))
+		t.f(t.l("  Compression: %s\n"), strings.Join(r.Compression, ", "))
 	}
 	for _, hk := range r.HostKeys {
-		t.f("  %s\n", t.c(cMag, "Host key: "+hk.Source))
+		t.f(t.l("  %s\n"), t.c(cMag, "Host key: "+hk.Source))
 		textCert(t, hk, "      ")
 	}
 	for _, e := range r.HostKeyErrors {
-		t.f("  %s %s\n", t.c(cDim, "host key:"), e)
+		t.f(t.l("  %s %s\n"), t.c(cDim, t.l("host key:")), e)
 	}
 }
 
 func textCert(t *tw, c model.CertInfo, in string) {
 	kv := func(k, v string) {
 		if v != "" {
-			t.f("%s%-15s %s\n", in, k+":", v)
+			t.f(t.l("%s%-15s %s\n"), in, k+":", v)
 		}
 	}
-	kv("Subject", c.Subject)
-	kv("Issuer", c.Issuer)
+	kv(t.l("Subject"), c.Subject)
+	kv(t.l("Issuer"), c.Issuer)
 	if len(c.SANs) > 0 {
 		s := c.SANs
 		if len(s) > 12 {
-			s = append(append([]string(nil), s[:12]...), fmt.Sprintf("… %d more", len(c.SANs)-12))
+			s = append(append([]string(nil), s[:12]...), fmt.Sprintf(t.l("… %d more"), len(c.SANs)-12))
 		}
-		kv("SANs", strings.Join(s, ", "))
+		kv(t.l("SANs"), strings.Join(s, ", "))
 	}
-	kv("Serial", c.Serial)
+	kv(t.l("Serial"), c.Serial)
 	if c.NotBefore != nil && c.NotAfter != nil {
 		v := c.NotBefore.Format("2006-01-02") + " → " + c.NotAfter.Format("2006-01-02")
 		if c.DaysLeft != nil {
 			if *c.DaysLeft < 0 {
-				v += t.c(cRed, fmt.Sprintf(" (expired %d days ago)", -*c.DaysLeft))
+				v += t.c(cRed, fmt.Sprintf(t.l(" (expired %d days ago)"), -*c.DaysLeft))
 			} else {
 				col := ""
 				if *c.DaysLeft < 30 {
 					col = cYellow
 				}
-				v += t.c(col, fmt.Sprintf(" (%d days left)", *c.DaysLeft))
+				v += t.c(col, fmt.Sprintf(t.l(" (%d days left)"), *c.DaysLeft))
 			}
 		}
-		kv("Validity", v)
+		kv(t.l("Validity"), v)
 	} else if c.NotAfter != nil {
-		kv("Valid until", c.NotAfter.Format(time.RFC3339))
+		kv(t.l("Valid until"), c.NotAfter.Format(time.RFC3339))
 	}
 	key := c.KeyAlgorithm
 	if c.KeyBits > 0 {
-		key += fmt.Sprintf(" %d bits", c.KeyBits)
+		key += fmt.Sprintf(t.l(" %d bits"), c.KeyBits)
 	}
 	if c.Curve != "" {
 		key += " (" + c.Curve + ")"
 	}
 	if c.SecurityBits > 0 {
-		key += fmt.Sprintf(", ~%d-bit security", c.SecurityBits)
+		key += fmt.Sprintf(t.l(", ~%d-bit security"), c.SecurityBits)
 	}
 	if c.KeyQuantum != "" {
-		key += " — " + t.c(quantumColor(c.KeyQuantum), string(c.KeyQuantum))
+		key += " — " + t.c(quantumColor(c.KeyQuantum), t.l(string(c.KeyQuantum)))
 	}
-	kv("Public key", key)
+	kv(t.l("Public key"), key)
 	if c.SignatureAlgorithm != "" {
 		sig := c.SignatureAlgorithm
 		if c.SigQuantum != "" {
-			sig += " — " + t.c(quantumColor(c.SigQuantum), string(c.SigQuantum))
+			sig += " — " + t.c(quantumColor(c.SigQuantum), t.l(string(c.SigQuantum)))
 		}
-		kv("Signature", sig)
+		kv(t.l("Signature"), sig)
 	}
 	var flags []string
 	if c.IsCA {
-		flags = append(flags, "CA")
+		flags = append(flags, t.l("CA"))
 	}
 	if c.SelfSigned {
-		flags = append(flags, "self-signed")
+		flags = append(flags, t.l("self-signed"))
 	}
 	if c.Trusted != nil {
 		if *c.Trusted {
-			flags = append(flags, "trusted")
+			flags = append(flags, t.l("trusted"))
 		} else {
-			flags = append(flags, "untrusted")
+			flags = append(flags, t.l("untrusted"))
 		}
 	}
 	if c.MustStaple {
-		flags = append(flags, "must-staple")
+		flags = append(flags, t.l("must-staple"))
 	}
 	if c.SCTCount > 0 {
-		flags = append(flags, fmt.Sprintf("%d SCTs", c.SCTCount))
+		flags = append(flags, fmt.Sprintf(t.l("%d SCTs"), c.SCTCount))
 	}
 	if c.Encrypted != nil {
 		if *c.Encrypted {
-			flags = append(flags, "encrypted")
+			flags = append(flags, t.l("encrypted"))
 		} else {
-			flags = append(flags, "UNENCRYPTED")
+			flags = append(flags, t.l("UNENCRYPTED"))
 		}
 	}
-	kv("Flags", strings.Join(flags, ", "))
-	kv("Key usage", strings.Join(append(append([]string(nil), c.KeyUsage...), c.ExtKeyUsage...), ", "))
-	kv("SSH cert", strings.TrimSpace(c.SSHCertType+" "+c.SSHKeyID))
-	kv("Principals", strings.Join(c.SSHPrincipals, ", "))
-	kv("Signing CA", c.SSHCAKey)
-	kv("Crit. options", strings.Join(c.SSHCritical, ", "))
-	kv("Extensions", strings.Join(c.SSHExtensions, ", "))
-	kv("Comment", c.Comment)
-	kv("SHA-256", c.FingerprintSHA256)
+	kv(t.l("Flags"), strings.Join(flags, ", "))
+	kv(t.l("Key usage"), strings.Join(append(append([]string(nil), c.KeyUsage...), c.ExtKeyUsage...), ", "))
+	kv(t.l("SSH cert"), strings.TrimSpace(c.SSHCertType+" "+c.SSHKeyID))
+	kv(t.l("Principals"), strings.Join(c.SSHPrincipals, ", "))
+	kv(t.l("Signing CA"), c.SSHCAKey)
+	kv(t.l("Crit. options"), strings.Join(c.SSHCritical, ", "))
+	kv(t.l("Extensions"), strings.Join(c.SSHExtensions, ", "))
+	kv(t.l("Comment"), c.Comment)
+	kv(t.l("SHA-256"), c.FingerprintSHA256)
 	if !strings.HasPrefix(c.FingerprintSHA1, "MD5:") {
-		kv("SHA-1", c.FingerprintSHA1)
+		kv(t.l("SHA-1"), c.FingerprintSHA1)
 	}
-	kv("SPKI pin", c.SPKISHA256)
+	kv(t.l("SPKI pin"), c.SPKISHA256)
 	for _, f := range c.Findings {
 		if f.Severity == model.SevInfo && strings.HasPrefix(f.Title, "Quantum-vulnerable") {
 			continue // already shown with the key
@@ -663,7 +685,7 @@ func onOff(b bool) string {
 }
 
 func textRDP(t *tw, r *model.RDPResult) {
-	t.f("  %s NLA required: %s  standard RDP security: %s\n", t.c(cBold, "RDP:"), onOff(r.NLARequired), onOff(r.StandardSecurity))
+	t.f(t.l("  %s NLA required: %s  standard RDP security: %s\n"), t.c(cBold, t.l("RDP:")), t.on(r.NLARequired), t.on(r.StandardSecurity))
 	for _, p := range r.Protocols {
 		col := cDim
 		if p.Supported {
@@ -672,7 +694,7 @@ func textRDP(t *tw, r *model.RDPResult) {
 				col = cRed
 			}
 		}
-		t.f("      %-32s %s %s\n", p.Name, t.c(col, onOff(p.Supported)), t.c(cDim, p.Detail))
+		t.f(t.l("      %-32s %s %s\n"), p.Name, t.c(col, t.on(p.Supported)), t.c(cDim, p.Detail))
 	}
 }
 
@@ -681,18 +703,18 @@ func textIKE(t *tw, r *model.IKEResult) {
 	if r.NATT {
 		natt = " (NAT-T)"
 	}
-	t.f("  %s UDP %d%s  IKEv2: %s  IKEv1 main: %s  aggressive: %s  aggressive+PSK: %s\n", t.c(cBold, "IKE:"), r.Port, natt,
-		onOff(r.IKEv2), onOff(r.IKEv1MainMode), onOff(r.IKEv1Aggressive), onOff(r.IKEv1AggressivePSK))
-	t.f("  Preferred group: %s  cookie: %s  fragmentation: %s  intermediate: %s  CERTREQ CAs: %d\n",
-		r.PreferredGroup, onOff(r.CookieRequired), onOff(r.Fragmentation), onOff(r.Intermediate), r.CertRequests)
+	t.f(t.l("  %s UDP %d%s  IKEv2: %s  IKEv1 main: %s  aggressive: %s  aggressive+PSK: %s\n"), t.c(cBold, t.l("IKE:")), r.Port, natt,
+		t.on(r.IKEv2), t.on(r.IKEv1MainMode), t.on(r.IKEv1Aggressive), t.on(r.IKEv1AggressivePSK))
+	t.f(t.l("  Preferred group: %s  cookie: %s  fragmentation: %s  intermediate: %s  CERTREQ CAs: %d\n"),
+		r.PreferredGroup, t.on(r.CookieRequired), t.on(r.Fragmentation), t.on(r.Intermediate), r.CertRequests)
 	if len(r.VendorIDs) > 0 {
-		t.f("  Vendor IDs: %s\n", strings.Join(r.VendorIDs, ", "))
+		t.f(t.l("  Vendor IDs: %s\n"), strings.Join(r.VendorIDs, ", "))
 	}
 	for _, x := range r.Transforms {
 		if !x.Supported {
 			continue
 		}
-		t.f("      %-11s %-46s %-11s %s\n", x.Type, x.Name, t.c(strengthColor(x.Strength), x.Strength), t.c(quantumColor(x.Quantum), string(x.Quantum)))
+		t.f(t.l("      %-11s %-46s %-11s %s\n"), x.Type, x.Name, t.c(strengthColor(x.Strength), t.l(x.Strength)), t.c(quantumColor(x.Quantum), t.l(string(x.Quantum))))
 	}
 }
 
@@ -700,41 +722,41 @@ func textDNS(t *tw, r *model.DNSResult) {
 	if r.Zone == "" {
 		v := "—"
 		if r.Validates != nil {
-			v = onOff(*r.Validates)
+			v = t.on(*r.Validates)
 		}
-		t.f("  %s UDP: %s  TCP: %s  EDNS: %s  recursive: %s  open resolver: %s  validates DNSSEC: %s  version: %s\n", t.c(cBold, "DNS:"),
-			onOff(r.UDP), onOff(r.TCP), onOff(r.EDNS), onOff(r.Recursive), onOff(r.OpenResolver), v, r.Version)
+		t.f(t.l("  %s UDP: %s  TCP: %s  EDNS: %s  recursive: %s  open resolver: %s  validates DNSSEC: %s  version: %s\n"), t.c(cBold, t.l("DNS:")),
+			t.on(r.UDP), t.on(r.TCP), t.on(r.EDNS), t.on(r.Recursive), t.on(r.OpenResolver), v, r.Version)
 		return
 	}
-	t.f("  %s zone %s via %s  signed: %s  secure chain: %s", t.c(cBold, "DNSSEC:"), r.Zone, r.Resolver, onOff(r.Signed), onOff(r.Secure))
+	t.f(t.l("  %s zone %s via %s  signed: %s  secure chain: %s"), t.c(cBold, t.l("DNSSEC:")), r.Zone, r.Resolver, t.on(r.Signed), t.on(r.Secure))
 	if r.Denial != "" {
-		t.f("  denial: %s", r.Denial)
+		t.f(t.l("  denial: %s"), r.Denial)
 		if r.Denial == "NSEC3" {
-			t.f(" (iterations %d, salt %q, opt-out %s)", r.NSEC3Iter, r.NSEC3Salt, onOff(r.NSEC3OptOut))
+			t.f(t.l(" (iterations %d, salt %q, opt-out %s)"), r.NSEC3Iter, r.NSEC3Salt, t.on(r.NSEC3OptOut))
 		}
 	}
-	t.f("\n")
+	t.f("%s", t.l("\n"))
 	for _, k := range r.Keys {
-		t.f("      DNSKEY %-5d %s %-18s %4d bits %s\n", k.Tag, k.Role, k.AlgName, k.Bits, t.c(strengthColor(k.Strength), k.Strength))
+		t.f(t.l("      DNSKEY %-5d %s %-18s %4d bits %s\n"), k.Tag, k.Role, k.AlgName, k.Bits, t.c(strengthColor(k.Strength), t.l(k.Strength)))
 	}
 	for _, d := range r.DS {
-		m := t.c(cRed, "does not match")
+		m := t.c(cRed, t.l("does not match"))
 		if d.Matches {
-			m = t.c(cGreen, "matches")
+			m = t.c(cGreen, t.l("matches"))
 		}
-		t.f("      DS     %-5d %s digest %s %s\n", d.Tag, fmt.Sprint(d.Algorithm), d.DigestName, m)
+		t.f(t.l("      DS     %-5d %s digest %s %s\n"), d.Tag, fmt.Sprint(d.Algorithm), d.DigestName, m)
 	}
 	for _, sg := range r.Signatures {
 		v := "—"
 		if sg.Valid != nil {
-			v = t.c(cGreen, "valid")
+			v = t.c(cGreen, t.l("valid"))
 			if !*sg.Valid {
-				v = t.c(cRed, "INVALID "+sg.Error)
+				v = t.c(cRed, t.l("INVALID")+" "+sg.Error)
 			}
 		}
-		t.f("      RRSIG  %-6s key %-5d expires %s (%d days) %s\n", sg.Covers, sg.Tag, sg.Expiration.Format("2006-01-02 15:04"), sg.DaysLeft, v)
+		t.f(t.l("      RRSIG  %-6s key %-5d expires %s (%d days) %s\n"), sg.Covers, sg.Tag, sg.Expiration.Format("2006-01-02 15:04"), sg.DaysLeft, v)
 	}
 	for _, ns := range r.Nameservers {
-		t.f("      NS     %-30s %-15s UDP %s TCP %s serial %d recursion %s %s\n", ns.Name, ns.IP, onOff(ns.UDP), onOff(ns.TCP), ns.Serial, onOff(ns.Recursion), t.c(cDim, ns.Error))
+		t.f(t.l("      NS     %-30s %-15s UDP %s TCP %s serial %d recursion %s %s\n"), ns.Name, ns.IP, t.on(ns.UDP), t.on(ns.TCP), ns.Serial, t.on(ns.Recursion), t.c(cDim, ns.Error))
 	}
 }

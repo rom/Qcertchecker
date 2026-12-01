@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- **Internationalisation**:
+  - English and Swedish for the web GUI and for the text, Markdown, HTML
+    and PDF reports.
+  - `--lang en|sv|auto`, and a `lang` parameter on the web API.
+  - Finding titles are translated; details stay English.
+- **Clickable counter tiles** in the GUI filter results, e.g. TLS 1.3,
+  vulnerable, expiring soon, grade B.
+- **Colour themes** in the GUI: System, Light, Dark, Spring, Autumn, Sky,
+  Desert, Green console, Amber console, High contrast.
 - **RDP** checks: security-layer negotiation (standard RDP security, TLS,
   CredSSP/NLA, RDSTLS) followed by TLS analysis of the RDP certificate.
 - **IKE/IPsec** checks (UDP 500/4500):

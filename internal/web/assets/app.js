@@ -42,18 +42,79 @@
   }
   function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
   function show(n, on) { n.classList.toggle("hidden", !on); }
+  // say(node, id, params) sets a translated status text that is re-translated
+  // when the language changes (sayAll). id may also be a function → string.
+  const SAID = new Set();
+  function say(node, id, params) {
+    if (!node) return;
+    if (!id) { node._say = null; node.textContent = ""; SAID.delete(node); return; }
+    node._say = { id, params };
+    SAID.add(node);
+    node.textContent = typeof id === "function" ? id() : _t(id, params);
+  }
+  function sayAll() { for (const n of SAID) if (n._say) n.textContent = typeof n._say.id === "function" ? n._say.id() : _t(n._say.id, n._say.params); }
   const isArr = (a) => Array.isArray(a) && a.length > 0;
   const has = (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
 
   function store(key, val) { try { localStorage.setItem("qcc." + key, val); } catch (e) { /* ignore */ } }
   function load(key) { try { return localStorage.getItem("qcc." + key); } catch (e) { return null; } }
 
+  // ------------------------------------------------------------------ i18n
+  // Catalogs live in i18n.js (window.QCC_I18N). Message ids are the English
+  // source texts (gettext style): _t("Cipher suites") looks the id up in the
+  // active catalog and falls back to the id itself, so English needs no
+  // entries except the "ref.*" Reference sections and "enum.*" overrides.
+  //   _t(id, {n: 3})         translate + substitute {name} placeholders
+  //   _n(one, other, n, p)   plural: picks one/other with Intl.PluralRules
+  //   _v(kind, value)        label for a machine value sent by the server
+  //                          (severity, strength, status …); sorting keeps
+  //                          using the raw value
+  //   N_(id)                 marks an id for extraction without translating
+  //                          (constant tables are translated where used)
+  const CATALOGS = window.QCC_I18N || { en: { name: "English", locale: "en-GB", msgs: {} } };
+  let LANG = "en";
+  const MISSING = new Set(); // ids missing in the active non-English catalog (debug aid)
+  function msgs() { return (CATALOGS[LANG] && CATALOGS[LANG].msgs) || {}; }
+  function fill(str, params) {
+    if (!params) return str;
+    return str.replace(/\{(\w+)\}/g, (m, k) => (params[k] !== undefined && params[k] !== null ? String(params[k]) : m));
+  }
+  function _t(id, params) {
+    const c = msgs();
+    let str = c[id];
+    if (str === undefined) {
+      if (LANG !== "en" && /[a-z]{2}/.test(id)) MISSING.add(id);
+      str = (CATALOGS.en && CATALOGS.en.msgs && CATALOGS.en.msgs[id]) || id;
+    }
+    return fill(str, params);
+  }
+  const N_ = (id) => id;
+  function locale() { return (CATALOGS[LANG] && CATALOGS[LANG].locale) || "en-GB"; }
+  function _n(one, other, n, params) {
+    let cat = "other";
+    try { cat = new Intl.PluralRules(locale()).select(n); } catch (e) { cat = n === 1 ? "one" : "other"; }
+    return _t(cat === "one" ? one : other, Object.assign({ n: fmtNum(n) }, params || {}));
+  }
+  function _v(kind, v) {
+    if (v === undefined || v === null || v === "") return v;
+    const k = "enum." + kind + "." + v;
+    const c = msgs();
+    if (c[k] !== undefined) return c[k];
+    const en = CATALOGS.en && CATALOGS.en.msgs ? CATALOGS.en.msgs[k] : undefined;
+    if (LANG !== "en" && /[a-z]{2}/.test(String(v))) MISSING.add(k);
+    return en !== undefined ? en : String(v);
+  }
+  function fmtNum(n) {
+    if (typeof n !== "number") return String(n);
+    try { return new Intl.NumberFormat(locale()).format(n); } catch (e) { return String(n); }
+  }
+
   async function api(path, opts) {
     let res;
     try {
       res = await fetch(path, opts);
     } catch (e) {
-      throw new Error("network error: " + e.message);
+      throw new Error(_t("network error: {msg}", { msg: e.message }));
     }
     let data = null;
     const txt = await res.text();
@@ -71,16 +132,21 @@
     if (n < 1048576) return (n / 1024).toFixed(1) + " KiB";
     return (n / 1048576).toFixed(1) + " MiB";
   }
-  function fmtDate(s) {
+  // Dates of certificates etc. are shown in UTC, formatted for the locale.
+  function fmtDate(s, dayOnly) {
     if (!s) return "";
     const d = new Date(s);
     if (isNaN(d.getTime()) || d.getFullYear() < 1971) return "";
-    return d.toISOString().replace("T", " ").replace(/:\d\d(\.\d+)?Z$/, " UTC");
+    const o = { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" };
+    if (!dayOnly) { o.hour = "2-digit"; o.minute = "2-digit"; o.hourCycle = "h23"; }
+    try { return new Intl.DateTimeFormat(locale(), o).format(d) + (dayOnly ? "" : " UTC"); } catch (e) {
+      return d.toISOString().replace("T", " ").replace(/:\d\d(\.\d+)?Z$/, " UTC");
+    }
   }
   function fmtLocal(s) {
     const d = new Date(s);
     if (isNaN(d.getTime())) return String(s || "");
-    return d.toLocaleString();
+    try { return d.toLocaleString(locale()); } catch (e) { return d.toLocaleString(); }
   }
 
   async function copyText(text, btn) {
@@ -101,15 +167,15 @@
     }
     if (btn) {
       const old = btn.textContent;
-      btn.textContent = ok ? "copied" : "failed";
+      btn.textContent = ok ? _t("copied") : _t("failed");
       btn.classList.toggle("done", ok);
       setTimeout(() => { btn.textContent = old; btn.classList.remove("done"); }, 1200);
     }
   }
   function copyBtn(text, label) {
     return el("button", {
-      type: "button", class: "copy-btn", text: "copy", title: "Copy " + (label || "") + " to clipboard",
-      attrs: { "aria-label": "Copy " + (label || "value") },
+      type: "button", class: "copy-btn", text: _t("copy"), title: _t("Copy {what} to clipboard", { what: label || "" }),
+      attrs: { "aria-label": _t("Copy {what}", { what: label || _t("value") }) },
       on: { click: (e) => { e.preventDefault(); e.stopPropagation(); copyText(text, e.currentTarget); } },
     });
   }
@@ -124,46 +190,46 @@
   }
   function sevPill(s) {
     const v = SEV_RANK[s] !== undefined ? s : "info";
-    return el("span", { class: "sev sev-" + v, text: s || "info" });
+    return el("span", { class: "sev sev-" + v, text: _v("sev", s || "info") });
   }
   function strPill(s) {
     const v = ["strong", "acceptable", "weak", "insecure"].includes(s) ? s : "unknown";
     const tips = {
-      strong: "Modern and recommended", acceptable: "Safe but not best practice",
-      weak: "Deprecated, disable when possible", insecure: "Broken, disable now", unknown: "Not rated",
+      strong: N_("Modern and recommended"), acceptable: N_("Safe but not best practice"),
+      weak: N_("Deprecated, disable when possible"), insecure: N_("Broken, disable now"), unknown: N_("Not rated"),
     };
-    return el("span", { class: "str str-" + v, text: s || "unknown", title: tips[v] });
+    return el("span", { class: "str str-" + v, text: _v("str", s || "unknown"), title: _t(tips[v]) });
   }
   const Q_TIPS = {
-    "post-quantum": "Pure post-quantum algorithm (ML-KEM, ML-DSA, SLH-DSA …)",
-    "pq-hybrid": "Classical + post-quantum combination; safe if either part holds",
-    "quantum-vulnerable": "Classical public-key crypto, broken by Shor's algorithm",
+    "post-quantum": N_("Pure post-quantum algorithm (ML-KEM, ML-DSA, SLH-DSA …)"),
+    "pq-hybrid": N_("Classical + post-quantum combination; safe if either part holds"),
+    "quantum-vulnerable": N_("Classical public-key crypto, broken by Shor's algorithm"),
   };
   function qPill(q, emptyText) {
-    if (!q) return emptyText === undefined ? null : el("span", { class: "qpill q-na", text: emptyText, title: "Not applicable / unknown" });
+    if (!q) return emptyText === undefined ? null : el("span", { class: "qpill q-na", text: emptyText, title: _t("Not applicable / unknown") });
     const cls = Q_TIPS[q] ? "q-" + q : "q-na";
-    return el("span", { class: "qpill " + cls, text: q, title: Q_TIPS[q] || "" });
+    return el("span", { class: "qpill " + cls, text: _v("q", q), title: Q_TIPS[q] ? _t(Q_TIPS[q]) : "" });
   }
-  const GRADE_TIPS = { T: "Certificate chain is not trusted", M: "Certificate name does not match the host" };
+  const GRADE_TIPS = { T: N_("Certificate chain is not trusted"), M: N_("Certificate name does not match the host") };
   function gradeBadge(g, ifTrusted, small) {
     const sz = small ? " grade-sm" : "";
-    if (!g) return el("span", { class: "grade grade-none" + sz, text: "–", title: "No grade" });
+    if (!g) return el("span", { class: "grade grade-none" + sz, text: "–", title: _t("No grade") });
     const key = g.replace("+", "plus").replace("-", "minus").replace(/[^A-Za-z]/g, "");
-    let tip = "Grade " + g + (GRADE_TIPS[g] ? " — " + GRADE_TIPS[g] : "");
-    if (ifTrusted) tip += "; would be " + ifTrusted + (g === "M" ? " if the name matched" : " if trusted");
+    let tip = _t("Grade {g}", { g }) + (GRADE_TIPS[g] ? " — " + _t(GRADE_TIPS[g]) : "");
+    if (ifTrusted) tip += "; " + (g === "M" ? _t("would be {g} if the name matched", { g: ifTrusted }) : _t("would be {g} if trusted", { g: ifTrusted }));
     return el("span", { class: "grade grade-" + key + sz, text: g, title: tip, attrs: { "aria-label": tip } });
   }
   // gradeBlock: badge plus the "A if trusted" hint for T / M grades.
   function gradeBlock(g, ifTrusted, small) {
     if (!ifTrusted) return gradeBadge(g, null, small);
     return el("span", { class: "grade-wrap" + (small ? " gw-sm" : "") }, gradeBadge(g, ifTrusted, small),
-      el("span", { class: "grade-if", text: ifTrusted + " if " + (g === "M" ? "name ok" : "trusted"), attrs: { "aria-hidden": "true" } }));
+      el("span", { class: "grade-if", text: g === "M" ? _t("{g} if name ok", { g: ifTrusted }) : _t("{g} if trusted", { g: ifTrusted }), attrs: { "aria-hidden": "true" } }));
   }
   function tlsPill(v) {
     if (!v) return null;
     const r = tlsRank(v);
     const cls = r === null ? "proto-unknown" : r <= 1 ? "proto-bad" : r <= 3 ? "proto-warn" : "proto-good";
-    return el("span", { class: "proto " + cls, text: v, title: "Newest accepted protocol version: " + v });
+    return el("span", { class: "proto " + cls, text: v, title: _t("Newest accepted protocol version: {v}", { v }) });
   }
   // expiryState: "bad" | "warn" | "ok" | null for a days-left value and the
   // findings that came with it (an "expiry" finding of medium/high = warn).
@@ -178,7 +244,7 @@
   }
   function daysShort(days, state) {
     if (typeof days !== "number") return null;
-    const txt = days < 0 ? "expired " + (-days) + " d ago" : days + " d";
+    const txt = days < 0 ? _t("expired {n} d ago", { n: fmtNum(-days) }) : _t("{n} d", { n: fmtNum(days) });
     return el("span", { class: "days-" + (state || "ok"), text: txt });
   }
   function boolCell(label, v, opts) {
@@ -186,7 +252,7 @@
     opts = opts || {};
     let txt = "—", cls = "v-unk";
     if (v === true || v === false) {
-      txt = v ? "yes" : "no";
+      txt = v ? _t("yes") : _t("no");
       if (opts.good === undefined || opts.good === null) cls = "";
       else cls = v === opts.good ? "v-good" : (opts.bad === "warn" ? "v-warn" : "v-bad");
     }
@@ -293,7 +359,7 @@
     cols.forEach((c, ci) => {
       if (!c.get) { ths.push(el("th", { text: c.h, title: c.title || null })); return; }
       const btn = el("button", {
-        type: "button", class: "sort-btn", title: (c.title ? c.title + " · " : "") + "Sort by " + c.h,
+        type: "button", class: "sort-btn", title: (c.title ? c.title + " · " : "") + _t("Sort by {col}", { col: c.h }),
         on: {
           click: () => {
             const s = state();
@@ -346,14 +412,14 @@
     return dataTable({
       key: key + ":findings", rows: list,
       cols: [
-        { h: "Severity", type: "sev", get: (f) => f.severity || "info" },
-        { h: "Category", get: (f) => f.category },
-        { h: "Finding", get: (f) => f.title },
-        { h: "Detail", get: (f) => f.detail },
+        { h: _t("Severity"), type: "sev", get: (f) => f.severity || "info" },
+        { h: _t("Category"), get: (f) => f.category },
+        { h: _t("Finding"), get: (f) => f.title },
+        { h: _t("Detail"), get: (f) => f.detail },
       ],
       row: (f) => el("tr", null,
         td(sevPill(f.severity), "nowrap"),
-        td(f.category || "", "dim nowrap"),
+        td(_v("cat", f.category) || "", "dim nowrap"),
         td(f.title || ""),
         td(f.detail || "", "dim")),
     });
@@ -366,7 +432,7 @@
   function sevCountPills(findings) {
     const c = sevCounts(findings);
     const out = [];
-    for (const s of ["critical", "high", "medium", "low"]) if (c[s]) out.push(el("span", { class: "sev sev-" + s, text: c[s] + " " + s, title: c[s] + " " + s + " finding(s)" }));
+    for (const s of ["critical", "high", "medium", "low"]) if (c[s]) out.push(el("span", { class: "sev sev-" + s, text: fmtNum(c[s]) + " " + _v("sev", s), title: _n("{n} {sev} finding", "{n} {sev} findings", c[s], { sev: _v("sev", s) }) }));
     return out;
   }
 
@@ -375,12 +441,12 @@
     if (!q) return null;
     const goodKex = q.keyExchange === "post-quantum" || q.keyExchange === "pq-hybrid";
     return el("div", { class: "qbox " + (goodKex ? "q-good" : "q-bad") },
-      el("h4", null, "⚛ Quantum readiness"),
+      el("h4", null, "⚛ " + _t("Quantum readiness")),
       el("div", { class: "qbox-row" },
-        el("span", null, el("span", { class: "lbl", text: "Key exchange", title: "Protection of session keys against harvest-now-decrypt-later" }), qPill(q.keyExchange, "unknown")),
-        el("span", null, el("span", { class: "lbl", text: "Authentication", title: "Certificates / host keys" }), qPill(q.authentication, "unknown"))),
+        el("span", null, el("span", { class: "lbl", text: _t("Key exchange"), title: _t("Protection of session keys against harvest-now-decrypt-later") }), qPill(q.keyExchange, _t("unknown"))),
+        el("span", null, el("span", { class: "lbl", text: _t("Authentication"), title: _t("Certificates / host keys") }), qPill(q.authentication, _t("unknown")))),
       q.verdict ? el("p", { class: "verdict", text: q.verdict }) : null,
-      isArr(q.pqAlgorithms) ? el("div", { class: "algs" }, el("span", { class: "lbl", text: "PQ algorithms: " }), chips(q.pqAlgorithms)) : null);
+      isArr(q.pqAlgorithms) ? el("div", { class: "algs" }, el("span", { class: "lbl", text: _t("PQ algorithms: ") }), chips(q.pqAlgorithms)) : null);
   }
 
   // -------------------------------------------------------------------- TLS
@@ -393,7 +459,7 @@
   }
   function protocolRow(protocols) {
     return el("div", { class: "pill-row" }, (protocols || []).map((p) => {
-      const state = p.error && !p.supported ? "unknown: " + p.error : p.supported ? "supported" : "not supported";
+      const state = p.error && !p.supported ? _t("unknown: {err}", { err: p.error }) : p.supported ? _t("supported") : _t("not supported");
       return el("span", { class: "proto " + protoClass(p), text: p.name, title: p.name + " — " + state });
     }));
   }
@@ -408,21 +474,21 @@
       groupRow: (proto, list) => {
         const o = order ? order[proto] : undefined;
         return el("tr", { class: "grp" }, el("td", { attrs: { colspan: 10 } },
-          proto, " ", el("span", { class: "ord", text: list.length + " suite" + (list.length === 1 ? "" : "s") }),
-          o === true ? el("span", { class: "ord", text: "· server order enforced", title: "The server picks the suite from its own preference list (# = server preference)" }) :
-          o === false ? el("span", { class: "ord", text: "· client order", title: "The server follows the client's preference" }) : null));
+          proto, " ", el("span", { class: "ord", text: _n("{n} suite", "{n} suites", list.length) }),
+          o === true ? el("span", { class: "ord", text: _t("· server order enforced"), title: _t("The server picks the suite from its own preference list (# = server preference)") }) :
+          o === false ? el("span", { class: "ord", text: _t("· client order"), title: _t("The server follows the client's preference") }) : null));
       },
       cols: [
-        { h: "#", title: "Position in server preference order", type: "num", get: (c) => (so(c) === true ? pos.get(c) : null) },
-        { h: "Cipher suite", get: (c) => c.name },
-        { h: "Kex", get: (c) => c.keyExchange },
-        { h: "Auth", get: (c) => c.auth },
-        { h: "Cipher", get: (c) => c.cipher },
-        { h: "Bits", type: "num", get: (c) => c.bits },
+        { h: "#", title: _t("Position in server preference order"), type: "num", get: (c) => (so(c) === true ? pos.get(c) : null) },
+        { h: _t("Cipher suite"), get: (c) => c.name },
+        { h: _t("Kex"), get: (c) => c.keyExchange },
+        { h: _t("Auth"), get: (c) => c.auth },
+        { h: _t("Cipher"), get: (c) => c.cipher },
+        { h: _t("Bits"), type: "num", get: (c) => c.bits },
         { h: "MAC", get: (c) => c.mac || (c.aead ? "AEAD" : "") },
-        { h: "PFS", type: "bool", title: "Forward secrecy", get: (c) => !!c.pfs },
-        { h: "Strength", type: "str", get: (c) => c.strength },
-        { h: "Note / kex detail", get: (c) => [c.note, c.kexDetail].filter(Boolean).join(" · ") },
+        { h: "PFS", type: "bool", title: _t("Forward secrecy"), get: (c) => !!c.pfs },
+        { h: _t("Strength"), type: "str", get: (c) => c.strength },
+        { h: _t("Note / kex detail"), get: (c) => [c.note, c.kexDetail].filter(Boolean).join(" · ") },
       ],
       row: (c) => el("tr", null,
         td(so(c) === true ? String(pos.get(c)) : "", "num dim"),
@@ -432,7 +498,7 @@
         td(c.cipher || ""),
         td(c.bits ? String(c.bits) : "", "num"),
         td(c.mac || (c.aead ? "AEAD" : ""), "nowrap"),
-        td(c.pfs ? el("span", { class: "yes", text: "✓", title: "Forward secrecy" }) : el("span", { class: "no", text: "✗", title: "No forward secrecy" })),
+        td(c.pfs ? el("span", { class: "yes", text: "✓", title: _t("Forward secrecy") }) : el("span", { class: "no", text: "✗", title: _t("No forward secrecy") })),
         td(strPill(c.strength)),
         td([c.note || "", c.note && c.kexDetail ? " · " : "", c.kexDetail ? el("span", { class: "mono", text: c.kexDetail }) : null], "dim")),
     });
@@ -441,14 +507,14 @@
     return dataTable({
       key: key + ":groups", rows: groups || [],
       cols: [
-        { h: "Group", get: (g) => g.name },
-        { h: "Protocol", type: "tls", get: (g) => g.protocol },
-        { h: "Quantum", type: "q", get: (g) => g.quantum },
-        { h: "Bits", type: "num", get: (g) => g.bits },
-        { h: "Strength", type: "str", get: (g) => g.strength },
+        { h: _t("Group"), get: (g) => g.name },
+        { h: _t("Protocol"), type: "tls", get: (g) => g.protocol },
+        { h: _t("Quantum"), type: "q", get: (g) => g.quantum },
+        { h: _t("Bits"), type: "num", get: (g) => g.bits },
+        { h: _t("Strength"), type: "str", get: (g) => g.strength },
       ],
       row: (g) => el("tr", null,
-        td([el("span", { class: "mono", text: g.name }), g.name && g.name === negotiated ? el("span", { class: "ord", text: "· negotiated", title: "Chosen for a modern client" }) : null]),
+        td([el("span", { class: "mono", text: g.name }), g.name && g.name === negotiated ? el("span", { class: "ord", text: _t("· negotiated"), title: _t("Chosen for a modern client") }) : null]),
         td(g.protocol || "", "dim nowrap"),
         td(qPill(g.quantum, "—")),
         td(g.bits ? String(g.bits) : "", "num"),
@@ -459,11 +525,11 @@
   // -------------------------------------------------------- vulnerabilities
   const VULN_CLS = { vulnerable: "vs-bad", "not vulnerable": "vs-ok", inconclusive: "vs-warn", "not tested": "vs-na" };
   const VULN_TIPS = {
-    vulnerable: "The server is affected", "not vulnerable": "Checked: not affected",
-    inconclusive: "The check could not reach a verdict", "not tested": "Not checked (e.g. intrusive probes skipped)",
+    vulnerable: N_("The server is affected"), "not vulnerable": N_("Checked: not affected"),
+    inconclusive: N_("The check could not reach a verdict"), "not tested": N_("Not checked (e.g. intrusive probes skipped)"),
   };
   function vulnPill(st) {
-    return el("span", { class: "vstat " + (VULN_CLS[st] || "vs-na"), text: st || "unknown", title: VULN_TIPS[st] || "" });
+    return el("span", { class: "vstat " + (VULN_CLS[st] || "vs-na"), text: _v("vuln", st || "unknown"), title: VULN_TIPS[st] ? _t(VULN_TIPS[st]) : "" });
   }
   const vulnCount = (s) => (s.tls && s.tls.vulnerabilities ? s.tls.vulnerabilities.filter((v) => v.status === "vulnerable").length : 0);
   function vulnTable(vulns, key) {
@@ -472,12 +538,12 @@
     return dataTable({
       key: key + ":vulns", rows: list,
       cols: [
-        { h: "Vulnerability", get: (v) => v.name || v.id },
+        { h: _t("Vulnerability"), get: (v) => v.name || v.id },
         { h: "CVE", get: (v) => v.cve },
-        { h: "Status", type: "vuln", get: (v) => v.status },
-        { h: "Severity", type: "sev", title: "Severity if vulnerable", get: (v) => v.severity },
-        { h: "Check", title: "active = probed on the wire; derived = concluded from the scan data", get: (v) => (v.active ? "active" : "derived") },
-        { h: "Detail", get: (v) => v.detail },
+        { h: _t("Status"), type: "vuln", get: (v) => v.status },
+        { h: _t("Severity"), type: "sev", title: _t("Severity if vulnerable"), get: (v) => v.severity },
+        { h: _t("Check"), title: _t("active = probed on the wire; derived = concluded from the scan data"), get: (v) => (v.active ? "active" : "derived") },
+        { h: _t("Detail"), get: (v) => v.detail },
       ],
       row: (v) => el("tr", { class: v.status === "vulnerable" ? "row-bad" : null },
         td(v.name || v.id || "", "nowrap", v.id || null),
@@ -485,8 +551,8 @@
         td(vulnPill(v.status), "nowrap"),
         td(el("span", { class: v.status === "vulnerable" ? null : "muted" }, sevPill(v.severity)), "nowrap"),
         td(el("span", {
-          class: "tag " + (v.active ? "tag-active" : "tag-derived"), text: v.active ? "active" : "derived",
-          title: v.active ? "Actively probed on the wire" : "Derived from the protocol / cipher scan data",
+          class: "tag " + (v.active ? "tag-active" : "tag-derived"), text: v.active ? _v("check", "active") : _v("check", "derived"),
+          title: v.active ? _t("Actively probed on the wire") : _t("Derived from the protocol / cipher scan data"),
         })),
         td(v.detail || "", "dim")),
     });
@@ -497,12 +563,12 @@
     return dataTable({
       key: key + ":sims", rows: sims || [],
       cols: [
-        { h: "Client", get: (x) => x.client },
-        { h: "Protocol", type: "tls", get: (x) => x.protocol },
-        { h: "Cipher", get: (x) => x.cipher },
-        { h: "Group", get: (x) => x.group },
-        { h: "PQ", type: "q", title: "Quantum readiness of the negotiated key exchange", get: (x) => x.quantum },
-        { h: "Error", get: (x) => x.error },
+        { h: _t("Client"), get: (x) => x.client },
+        { h: _t("Protocol"), type: "tls", get: (x) => x.protocol },
+        { h: _t("Cipher"), get: (x) => x.cipher },
+        { h: _t("Group"), get: (x) => x.group },
+        { h: "PQ", type: "q", title: _t("Quantum readiness of the negotiated key exchange"), get: (x) => x.quantum },
+        { h: _t("Error"), get: (x) => x.error },
       ],
       row: (x) => {
         const pq = x.quantum === "pq-hybrid" || x.quantum === "post-quantum";
@@ -511,7 +577,7 @@
           td(x.protocol ? el("span", { class: "proto " + protoClass({ name: x.protocol, supported: true }), text: x.protocol }) : "", "nowrap"),
           td(x.cipher || "", "mono"),
           td(x.group ? el("span", { class: "mono", text: x.group }) : "", "nowrap"),
-          td(pq ? el("span", { class: "qpill q-" + x.quantum, text: "PQ", title: Q_TIPS[x.quantum] }) : (x.quantum ? el("span", { class: "no", text: "—", title: x.quantum }) : ""), "nowrap"),
+          td(pq ? el("span", { class: "qpill q-" + x.quantum, text: "PQ", title: _t(Q_TIPS[x.quantum]) }) : (x.quantum ? el("span", { class: "no", text: "—", title: _v("q", x.quantum) }) : ""), "nowrap"),
           td(x.error ? el("span", { class: "error", text: x.error }) : ""));
       },
     });
@@ -520,67 +586,67 @@
   // ------------------------------------------------------------ HTTP headers
   function httpBox(h) {
     const g = el("div", { class: "kv-grid" });
-    g.appendChild(textCell("Status", h.status ? String(h.status) : "", null, "HTTP status of GET /"));
-    g.appendChild(textCell("Server", h.server, "mono", "Server response header"));
+    g.appendChild(textCell(_t("Status"), h.status ? String(h.status) : "", null, "HTTP status of GET /"));
+    g.appendChild(textCell(_t("Server"), h.server, "mono", "Server response header"));
     const days = h.hstsMaxAge ? Math.floor(h.hstsMaxAge / 86400) : 0;
     if (h.hsts) {
-      g.appendChild(textCell("HSTS max-age", days + " day" + (days === 1 ? "" : "s"), days >= 180 ? "v-good" : "v-warn",
-        "Strict-Transport-Security max-age (" + (h.hstsMaxAge || 0) + " s); ≥ 180 days recommended"));
+      g.appendChild(textCell(_t("HSTS max-age"), _n("{n} day", "{n} days", days), days >= 180 ? "v-good" : "v-warn",
+        _t("Strict-Transport-Security max-age ({s} s); ≥ 180 days recommended", { s: fmtNum(h.hstsMaxAge || 0) })));
     } else {
-      g.appendChild(textCell("HSTS", "missing", "v-bad", "No Strict-Transport-Security header: first visits can be downgraded to HTTP"));
+      g.appendChild(textCell("HSTS", _t("missing"), "v-bad", _t("No Strict-Transport-Security header: first visits can be downgraded to HTTP")));
     }
-    g.appendChild(boolCell("includeSubDomains", h.hsts ? !!h.hstsIncludeSubdomains : null, { good: true, bad: "warn", tip: "HSTS also covers all subdomains" }));
-    g.appendChild(boolCell("preload", h.hsts ? !!h.hstsPreload : null, { good: true, bad: "warn", tip: "HSTS preload directive (browser preload list)" }));
-    g.appendChild(textCell("Content-Encoding", h.contentEncoding || "none", h.contentEncoding ? "v-warn" : "v-good",
-      "HTTP compression of responses (BREACH surface)"));
-    g.appendChild(boolCell("HPKP", !!h.hpkp, { good: false, bad: "warn", tip: "HTTP Public Key Pinning is deprecated and can lock out users" }));
+    g.appendChild(boolCell(_t("includeSubDomains"), h.hsts ? !!h.hstsIncludeSubdomains : null, { good: true, bad: "warn", tip: _t("HSTS also covers all subdomains") }));
+    g.appendChild(boolCell(_t("preload"), h.hsts ? !!h.hstsPreload : null, { good: true, bad: "warn", tip: _t("HSTS preload directive (browser preload list)") }));
+    g.appendChild(textCell("Content-Encoding", h.contentEncoding || _t("none"), h.contentEncoding ? "v-warn" : "v-good",
+      _t("HTTP compression of responses (BREACH surface)")));
+    g.appendChild(boolCell("HPKP", !!h.hpkp, { good: false, bad: "warn", tip: _t("HTTP Public Key Pinning is deprecated and can lock out users") }));
     return [g,
       h.hsts ? el("p", { class: "note mono", text: "Strict-Transport-Security: " + h.hsts }) : null,
-      h.contentEncoding ? el("p", { class: "note", text: "Responses are compressed (" + h.contentEncoding + "). If a page reflects user input next to secrets such as CSRF tokens, BREACH can recover them; disable compression for such pages or mask the secrets." }) : null,
-      h.hpkp ? el("p", { class: "note", text: "HPKP (Public-Key-Pins) is deprecated and ignored by browsers; remove the header." }) : null,
-      h.error ? el("p", { class: "error", text: "HTTP error: " + h.error }) : null];
+      h.contentEncoding ? el("p", { class: "note", text: _t("Responses are compressed ({enc}). If a page reflects user input next to secrets such as CSRF tokens, BREACH can recover them; disable compression for such pages or mask the secrets.", { enc: h.contentEncoding }) }) : null,
+      h.hpkp ? el("p", { class: "note", text: _t("HPKP (Public-Key-Pins) is deprecated and ignored by browsers; remove the header.") }) : null,
+      h.error ? el("p", { class: "error", text: _t("HTTP error: {err}", { err: h.error }) }) : null];
   }
   function tlsMisc(t) {
     const g = el("div", { class: "kv-grid" });
-    g.appendChild(textCell("Negotiated group", t.negotiatedGroup, "mono", "Key-exchange group a modern client ends up with"));
+    g.appendChild(textCell(_t("Negotiated group"), t.negotiatedGroup, "mono", "Key-exchange group a modern client ends up with"));
     if (t.sni) g.appendChild(textCell("SNI", t.sni));
     if (t.starttls) g.appendChild(textCell("STARTTLS", t.starttls));
     g.appendChild(textCell("ALPN", isArr(t.alpn) ? t.alpn.join(", ") : ""));
-    g.appendChild(boolCell("Chain trusted", t.chainTrusted, { good: true, tip: "Chain validates against the system trust store" }));
-    g.appendChild(boolCell("Hostname match", t.hostnameMatch, { good: true, tip: "Leaf certificate covers the scanned host name" }));
-    g.appendChild(boolCell("OCSP stapled", !!t.ocspStapled, { good: true, bad: "warn", tip: "OCSP response stapled in the handshake" }));
-    g.appendChild(boolCell("Secure renegotiation", t.secureRenegotiation, { good: true, tip: "RFC 5746" }));
-    g.appendChild(boolCell("Compression", t.compression, { good: false, tip: "TLS compression enables CRIME" }));
-    g.appendChild(boolCell("Session tickets", t.sessionTicket, { good: null }));
-    g.appendChild(boolCell("Extended master secret", t.extendedMasterSecret, { good: true, bad: "warn", tip: "RFC 7627" }));
-    g.appendChild(boolCell("Fallback SCSV", t.fallbackScsv, { good: true, bad: "warn", tip: "RFC 7507 downgrade protection" }));
-    g.appendChild(boolCell("Heartbeat", t.heartbeat, { good: false, bad: "warn", tip: "Heartbeat extension (Heartbleed surface)" }));
+    g.appendChild(boolCell(_t("Chain trusted"), t.chainTrusted, { good: true, tip: _t("Chain validates against the system trust store") }));
+    g.appendChild(boolCell(_t("Hostname match"), t.hostnameMatch, { good: true, tip: _t("Leaf certificate covers the scanned host name") }));
+    g.appendChild(boolCell(_t("OCSP stapled"), !!t.ocspStapled, { good: true, bad: "warn", tip: _t("OCSP response stapled in the handshake") }));
+    g.appendChild(boolCell(_t("Secure renegotiation"), t.secureRenegotiation, { good: true, tip: "RFC 5746" }));
+    g.appendChild(boolCell(_t("Compression"), t.compression, { good: false, tip: _t("TLS compression enables CRIME") }));
+    g.appendChild(boolCell(_t("Session tickets"), t.sessionTicket, { good: null }));
+    g.appendChild(boolCell(_t("Extended master secret"), t.extendedMasterSecret, { good: true, bad: "warn", tip: "RFC 7627" }));
+    g.appendChild(boolCell(_t("Fallback SCSV"), t.fallbackScsv, { good: true, bad: "warn", tip: _t("RFC 7507 downgrade protection") }));
+    g.appendChild(boolCell(_t("Heartbeat"), t.heartbeat, { good: false, bad: "warn", tip: _t("Heartbeat extension (Heartbleed surface)") }));
     return g;
   }
   function tlsSection(t, key) {
     const out = [];
-    out.push(sub("Protocols", null, protocolRow(t.protocols)));
-    out.push(sub("Connection properties", null, tlsMisc(t),
-      t.chainError ? el("p", { class: "error", text: "Chain error: " + t.chainError }) : null));
-    if (t.http) out.push(sub("HTTP headers", null, httpBox(t.http)));
+    out.push(sub(_t("Protocols"), null, protocolRow(t.protocols)));
+    out.push(sub(_t("Connection properties"), null, tlsMisc(t),
+      t.chainError ? el("p", { class: "error", text: _t("Chain error: {err}", { err: t.chainError }) }) : null));
+    if (t.http) out.push(sub(_t("HTTP headers"), null, httpBox(t.http)));
     if (isArr(t.cipherSuites)) {
-      out.push(subCollapsible("Cipher suites", t.cipherSuites.length, false, cipherTable(t.cipherSuites, t.serverCipherOrder, key)));
+      out.push(subCollapsible(_t("Cipher suites"), t.cipherSuites.length, false, cipherTable(t.cipherSuites, t.serverCipherOrder, key)));
     }
-    if (isArr(t.groups)) out.push(subCollapsible("Key-exchange groups", t.groups.length, true, groupsTable(t.groups, t.negotiatedGroup, key)));
+    if (isArr(t.groups)) out.push(subCollapsible(_t("Key-exchange groups"), t.groups.length, true, groupsTable(t.groups, t.negotiatedGroup, key)));
     if (isArr(t.simulations)) {
       const nPQ = t.simulations.filter((x) => x.quantum === "pq-hybrid" || x.quantum === "post-quantum").length;
       const nErr = t.simulations.filter((x) => x.error).length;
-      const d = subCollapsible("Client simulations", t.simulations.length, false,
-        el("p", { class: "note", text: "What common clients would negotiate with this server: " + nPQ + " with a post-quantum key exchange" + (nErr ? ", " + nErr + " failing" : "") + "." }),
+      const d = subCollapsible(_t("Client simulations"), t.simulations.length, false,
+        el("p", { class: "note", text: _t("What common clients would negotiate with this server: {pq} with a post-quantum key exchange", { pq: fmtNum(nPQ) }) + (nErr ? ", " + _t("{n} failing", { n: fmtNum(nErr) }) : "") + "." }),
         simTable(t.simulations, key));
       out.push(d);
     }
-    if (isArr(t.signatureSchemes)) out.push(subCollapsible("Signature schemes", t.signatureSchemes.length, false, chips(t.signatureSchemes)));
+    if (isArr(t.signatureSchemes)) out.push(subCollapsible(_t("Signature schemes"), t.signatureSchemes.length, false, chips(t.signatureSchemes)));
     if (isArr(t.chains)) {
       const chainsEl = t.chains.map((chain, i) => el("div", { class: "chain" },
-        t.chains.length > 1 ? el("p", { class: "chain-head", text: "Chain " + (i + 1) + " of " + t.chains.length + " (" + chain.length + " certificate" + (chain.length === 1 ? "" : "s") + ")" }) : null,
+        t.chains.length > 1 ? el("p", { class: "chain-head", text: _t("Chain {i} of {n}", { i: i + 1, n: t.chains.length }) + " (" + _n("{n} certificate", "{n} certificates", chain.length) + ")" }) : null,
         (chain || []).map((c, j) => certCard(c, { chainPos: j, chainLen: chain.length, key: key + ":chain" + i + "." + j }))));
-      out.push(subCollapsible("Certificate chain" + (t.chains.length > 1 ? "s" : ""), t.chains.reduce((a, c) => a + (c ? c.length : 0), 0), true, chainsEl));
+      out.push(subCollapsible(t.chains.length > 1 ? _t("Certificate chains") : _t("Certificate chain"), t.chains.reduce((a, c) => a + (c ? c.length : 0), 0), true, chainsEl));
     }
     return out;
   }
@@ -590,10 +656,10 @@
     return dataTable({
       key, rows: algs || [],
       cols: [
-        { h: "Algorithm", get: (a) => a.name },
-        { h: "Strength", type: "str", get: (a) => a.strength },
-        { h: "Quantum", type: "q", get: (a) => a.quantum },
-        { h: "Note", get: (a) => a.note },
+        { h: _t("Algorithm"), get: (a) => a.name },
+        { h: _t("Strength"), type: "str", get: (a) => a.strength },
+        { h: _t("Quantum"), type: "q", get: (a) => a.quantum },
+        { h: _t("Note"), get: (a) => a.note },
       ],
       row: (a) => el("tr", null,
         td(a.name, "mono"), td(strPill(a.strength)), td(qPill(a.quantum, "—")), td(a.note || "", "dim")),
@@ -602,21 +668,21 @@
   function sshSection(s, key) {
     const out = [];
     const kv = kvList();
-    kv.add("Banner", s.banner, "mono");
-    kv.add("Protocol", s.protoVersion);
-    kv.add("Software", s.software, "mono");
-    kv.add("Comments", s.comments);
-    out.push(sub("Server", null, kv));
+    kv.add(_t("Banner"), s.banner, "mono");
+    kv.add(_t("Protocol"), s.protoVersion);
+    kv.add(_t("Software"), s.software, "mono");
+    kv.add(_t("Comments"), s.comments);
+    out.push(sub(_t("Server"), null, kv));
     const g = el("div", { class: "kv-grid" });
-    g.appendChild(boolCell("Strict KEX", s.strictKex === undefined ? null : !!s.strictKex, { good: true, tip: "kex-strict-s-v00@openssh.com — Terrapin (CVE-2023-48795) mitigation" }));
-    g.appendChild(boolCell("ext-info", s.extInfo === undefined ? false : !!s.extInfo, { good: null, tip: "RFC 8308 extension negotiation" }));
-    g.appendChild(boolCell("First KEX follows", s.firstKexFollows === undefined ? false : !!s.firstKexFollows, { good: null }));
-    g.appendChild(textCell("Compression", isArr(s.compression) ? s.compression.join(", ") : "", "mono"));
+    g.appendChild(boolCell(_t("Strict KEX"), s.strictKex === undefined ? null : !!s.strictKex, { good: true, tip: _t("kex-strict-s-v00@openssh.com — Terrapin (CVE-2023-48795) mitigation") }));
+    g.appendChild(boolCell(_t("ext-info"), s.extInfo === undefined ? false : !!s.extInfo, { good: null, tip: _t("RFC 8308 extension negotiation") }));
+    g.appendChild(boolCell(_t("First KEX follows"), s.firstKexFollows === undefined ? false : !!s.firstKexFollows, { good: null }));
+    g.appendChild(textCell(_t("Compression"), isArr(s.compression) ? s.compression.join(", ") : "", "mono"));
     out.push(g);
-    const tables = [["Key exchange", s.kexAlgorithms, true], ["Host-key algorithms", s.hostKeyAlgorithms, true], ["Ciphers", s.ciphers, false], ["MACs", s.macs, false]];
-    for (const [title, algs, open] of tables) if (isArr(algs)) out.push(subCollapsible(title, algs.length, open, algTable(algs, key + ":ssh:" + title)));
-    if (isArr(s.hostKeys)) out.push(subCollapsible("Host keys", s.hostKeys.length, true, s.hostKeys.map((c, i) => certCard(c, { key: key + ":hostkey" + i }))));
-    if (isArr(s.hostKeyErrors)) out.push(sub("Host-key errors", s.hostKeyErrors.length, el("ul", { class: "plain" }, s.hostKeyErrors.map((e) => el("li", { class: "error", text: e })))));
+    const tables = [[N_("Key exchange"), s.kexAlgorithms, true], [N_("Host-key algorithms"), s.hostKeyAlgorithms, true], [N_("Ciphers"), s.ciphers, false], [N_("MACs"), s.macs, false]];
+    for (const [title, algs, open] of tables) if (isArr(algs)) out.push(subCollapsible(_t(title), algs.length, open, algTable(algs, key + ":ssh:" + title)));
+    if (isArr(s.hostKeys)) out.push(subCollapsible(_t("Host keys"), s.hostKeys.length, true, s.hostKeys.map((c, i) => certCard(c, { key: key + ":hostkey" + i }))));
+    if (isArr(s.hostKeyErrors)) out.push(sub(_t("Host-key errors"), s.hostKeyErrors.length, el("ul", { class: "plain" }, s.hostKeyErrors.map((e) => el("li", { class: "error", text: e })))));
     return out;
   }
 
@@ -624,10 +690,10 @@
   // A change touching identity (not a plain renewal) is shown as serious.
   const SERIOUS_CHANGE = /^(subject:|issuer:|names removed|public key:|SSH principals)/i;
   const CHANGE_TIPS = {
-    new: "First time this certificate / key was seen",
-    unchanged: "Same as at the previous check",
-    changed: "Differs from the previous check",
-    excluded: "Excluded from the certificate cache",
+    new: N_("First time this certificate / key was seen"),
+    unchanged: N_("Same as at the previous check"),
+    changed: N_("Differs from the previous check"),
+    excluded: N_("Excluded from the certificate cache"),
   };
   function changeSerious(ch) {
     return !!ch && ch.status === "changed" && !ch.renewal && (ch.changes || []).some((x) => SERIOUS_CHANGE.test(String(x)));
@@ -636,9 +702,9 @@
     if (!ch || !ch.status) return null;
     const st = ch.status;
     const cls = st === "changed" ? (changeSerious(ch) ? "ch-bad" : "ch-warn") : st === "new" ? "ch-new" : st === "unchanged" ? "ch-ok" : "ch-na";
-    const txt = st === "changed" && ch.renewal ? "renewed" : st;
-    let tip = CHANGE_TIPS[st] || st;
-    if (st === "changed") tip += (ch.renewal ? " (renewal: same identity, new validity)" : "") + (isArr(ch.changes) ? ": " + ch.changes.join("; ") : "");
+    const txt = st === "changed" && ch.renewal ? _v("change", "renewed") : _v("change", st);
+    let tip = CHANGE_TIPS[st] ? _t(CHANGE_TIPS[st]) : st;
+    if (st === "changed") tip += (ch.renewal ? " (" + _t("renewal: same identity, new validity") + ")" : "") + (isArr(ch.changes) ? ": " + ch.changes.join("; ") : "");
     return el("span", { class: "badge chg " + cls, text: txt, title: tip });
   }
   // allCerts: every CertInfo of a service (served chains + SSH host keys).
@@ -652,21 +718,22 @@
 
   // ------------------------------------------------------------ certificate
   const KIND_LABEL = {
-    "x509-certificate": "X.509 certificate", "x509-csr": "CSR", "x509-crl": "CRL",
-    "public-key": "public key", "private-key": "private key", "ssh-public-key": "SSH public key",
-    "ssh-certificate": "SSH certificate", "ssh-private-key": "SSH private key", "pkcs12": "PKCS#12",
+    "x509-certificate": N_("X.509 certificate"), "x509-csr": "CSR", "x509-crl": "CRL",
+    "public-key": N_("public key"), "private-key": N_("private key"), "ssh-public-key": N_("SSH public key"),
+    "ssh-certificate": N_("SSH certificate"), "ssh-private-key": N_("SSH private key"), "pkcs12": "PKCS#12",
   };
+  const kindLabel = (k) => (KIND_LABEL[k] ? _t(KIND_LABEL[k]) : k);
   function daysText(d) {
     if (typeof d !== "number") return null;
-    if (d < 0) return el("span", { class: "days-bad", text: "expired " + (-d) + " day" + (d === -1 ? "" : "s") + " ago" });
+    if (d < 0) return el("span", { class: "days-bad", text: _n("expired {n} day ago", "expired {n} days ago", -d) });
     const cls = d < 30 ? "days-warn" : "days-ok";
-    return el("span", { class: cls, text: d + " day" + (d === 1 ? "" : "s") + " left" });
+    return el("span", { class: cls, text: _n("{n} day left", "{n} days left", d) });
   }
   function listOrCollapsible(list, threshold) {
     if (!isArr(list)) return null;
     if (list.length <= threshold) return chips(list);
     const d = el("details", { class: "inline" },
-      el("summary", { text: "+" + (list.length - threshold) + " more (" + list.length + " total)" }), chips(list.slice(threshold)));
+      el("summary", { text: _t("+{more} more ({total} total)", { more: list.length - threshold, total: list.length }) }), chips(list.slice(threshold)));
     return [chips(list.slice(0, threshold)), d];
   }
   function fpRow(value, label) {
@@ -679,8 +746,8 @@
     if (c.sshKeyId) return c.sshKeyId;
     if (c.comment) return c.comment;
     if (c.sshKeyType) return c.sshKeyType;
-    if (c.keyAlgorithm) return c.keyAlgorithm + " key";
-    return KIND_LABEL[c.kind] || c.kind || "item";
+    if (c.keyAlgorithm) return _t("{alg} key", { alg: c.keyAlgorithm });
+    return kindLabel(c.kind) || _t("item");
   }
   function certCard(c, opts) {
     opts = opts || {};
@@ -688,91 +755,91 @@
     // ---- header
     const badges = [];
     if (opts.chainPos !== undefined) {
-      const pos = opts.chainPos === 0 ? "leaf" : c.selfSigned ? "root" : "intermediate";
+      const pos = opts.chainPos === 0 ? _t("leaf") : c.selfSigned ? _t("root") : _t("intermediate");
       badges.push(el("span", { class: "cert-idx", text: "#" + opts.chainPos + " " + pos }));
     }
-    badges.push(el("span", { class: "badge b-kind", text: KIND_LABEL[c.kind] || c.kind || "unknown" }));
-    if (c.isCA) badges.push(el("span", { class: "badge b-ca", text: "CA", title: "basicConstraints CA:TRUE" }));
-    if (c.selfSigned) badges.push(el("span", { class: "badge b-self", text: "self-signed" }));
-    if (c.trusted === true) badges.push(el("span", { class: "badge b-ok", text: "trusted" }));
-    if (c.trusted === false) badges.push(el("span", { class: "badge b-bad", text: "untrusted" }));
-    if (c.encrypted === true) badges.push(el("span", { class: "badge b-ok", text: "encrypted", title: "Private key is passphrase-protected" }));
-    if (c.encrypted === false) badges.push(el("span", { class: "badge b-self", text: "unencrypted", title: "Private key is stored without a passphrase" }));
-    if (c.mustStaple) badges.push(el("span", { class: "badge", text: "must-staple" }));
+    badges.push(el("span", { class: "badge b-kind", text: kindLabel(c.kind) || _t("unknown") }));
+    if (c.isCA) badges.push(el("span", { class: "badge b-ca", text: "CA", title: _t("basicConstraints CA:TRUE") }));
+    if (c.selfSigned) badges.push(el("span", { class: "badge b-self", text: _t("self-signed") }));
+    if (c.trusted === true) badges.push(el("span", { class: "badge b-ok", text: _t("trusted") }));
+    if (c.trusted === false) badges.push(el("span", { class: "badge b-bad", text: _t("untrusted") }));
+    if (c.encrypted === true) badges.push(el("span", { class: "badge b-ok", text: _t("encrypted"), title: _t("Private key is passphrase-protected") }));
+    if (c.encrypted === false) badges.push(el("span", { class: "badge b-self", text: _t("unencrypted"), title: _t("Private key is stored without a passphrase") }));
+    if (c.mustStaple) badges.push(el("span", { class: "badge", text: _t("must-staple") }));
     if (c.change) badges.push(changePill(c.change));
-    if (typeof c.daysLeft === "number" && c.daysLeft < 0) badges.push(el("span", { class: "badge b-bad", text: "expired" }));
+    if (typeof c.daysLeft === "number" && c.daysLeft < 0) badges.push(el("span", { class: "badge b-bad", text: _t("expired") }));
     const w = worstOf(c.findings);
     if (w && sevRank(w) >= 2) badges.push(sevPill(w));
     card.appendChild(el("div", { class: "cert-head" }, el("span", { class: "cert-title", text: certTitle(c) }), badges));
 
     // ---- body
     const kv = kvList();
-    if (c.subject && c.subject !== certTitle(c)) kv.add("Subject", c.subject);
-    kv.add("Issuer", c.issuer);
+    if (c.subject && c.subject !== certTitle(c)) kv.add(_t("Subject"), c.subject);
+    kv.add(_t("Issuer"), c.issuer);
     kv.add("SANs", listOrCollapsible(c.sans, 8), null);
     if (c.notBefore || c.notAfter) {
-      kv.add("Validity", [fmtDate(c.notBefore) || "?", " → ", fmtDate(c.notAfter) || "?",
+      kv.add(_t("Validity"), [fmtDate(c.notBefore) || "?", " → ", fmtDate(c.notAfter) || "?",
         typeof c.daysLeft === "number" ? " · " : "", daysText(c.daysLeft),
-        c.validityDays ? el("span", { class: "no", text: " · " + c.validityDays + "-day lifetime" }) : null]);
+        c.validityDays ? el("span", { class: "no", text: " · " + _t("{n}-day lifetime", { n: fmtNum(c.validityDays) }) }) : null]);
     } else if (typeof c.daysLeft === "number") {
-      kv.add("Validity", daysText(c.daysLeft));
+      kv.add(_t("Validity"), daysText(c.daysLeft));
     }
     const keyBits = [];
     if (c.keyAlgorithm) keyBits.push(c.keyAlgorithm);
-    if (c.keyBits) keyBits.push(c.keyBits + " bits");
+    if (c.keyBits) keyBits.push(_t("{n} bits", { n: c.keyBits }));
     if (c.curve) keyBits.push(c.curve);
-    if (c.keyFamily && c.keyFamily !== c.keyAlgorithm) keyBits.push("family " + c.keyFamily);
-    if (c.securityBits) keyBits.push("≈" + c.securityBits + "-bit security");
+    if (c.keyFamily && c.keyFamily !== c.keyAlgorithm) keyBits.push(_t("family {f}", { f: c.keyFamily }));
+    if (c.securityBits) keyBits.push(_t("≈{n}-bit security", { n: c.securityBits }));
     if (c.rsaExponent) keyBits.push("e=" + c.rsaExponent);
-    kv.add("Key", keyBits.join(" · "), null, c.keyOid ? "OID " + c.keyOid : null);
+    kv.add(_t("Key"), keyBits.join(" · "), null, c.keyOid ? "OID " + c.keyOid : null);
     if (c.keyQuantum || c.sigQuantum) {
-      kv.add("Quantum", el("span", { class: "pill-row" },
-        c.keyQuantum ? el("span", null, el("span", { class: "no", text: "key " }), qPill(c.keyQuantum)) : null,
-        c.sigQuantum ? el("span", null, el("span", { class: "no", text: "signature " }), qPill(c.sigQuantum)) : null));
+      kv.add(_t("Quantum"), el("span", { class: "pill-row" },
+        c.keyQuantum ? el("span", null, el("span", { class: "no", text: _t("key") + " " }), qPill(c.keyQuantum)) : null,
+        c.sigQuantum ? el("span", null, el("span", { class: "no", text: _t("signature") + " " }), qPill(c.sigQuantum)) : null));
     }
-    kv.add("Signature", c.signatureAlgorithm ? c.signatureAlgorithm + (c.signatureHash ? " (" + c.signatureHash + ")" : "") : "", null, c.signatureOid ? "OID " + c.signatureOid : null);
-    kv.add("Serial", c.serial, "mono");
-    if (c.version) kv.add("Version", "v" + c.version);
-    if (c.pathLen !== undefined && c.pathLen !== null) kv.add("Path length", String(c.pathLen));
-    kv.add("Key usage", isArr(c.keyUsage) ? chips(c.keyUsage) : null);
-    kv.add("Ext. key usage", isArr(c.extKeyUsage) ? chips(c.extKeyUsage) : null);
-    kv.add("Policies", isArr(c.policies) ? chips(c.policies) : null);
+    kv.add(_t("Signature"), c.signatureAlgorithm ? c.signatureAlgorithm + (c.signatureHash ? " (" + c.signatureHash + ")" : "") : "", null, c.signatureOid ? "OID " + c.signatureOid : null);
+    kv.add(_t("Serial"), c.serial, "mono");
+    if (c.version) kv.add(_t("Version"), "v" + c.version);
+    if (c.pathLen !== undefined && c.pathLen !== null) kv.add(_t("Path length"), String(c.pathLen));
+    kv.add(_t("Key usage"), isArr(c.keyUsage) ? chips(c.keyUsage) : null);
+    kv.add(_t("Ext. key usage"), isArr(c.extKeyUsage) ? chips(c.extKeyUsage) : null);
+    kv.add(_t("Policies"), isArr(c.policies) ? chips(c.policies) : null);
     kv.add("OCSP", isArr(c.ocspServers) ? c.ocspServers.join("\n") : null, "mono");
     kv.add("CRL", isArr(c.crlPoints) ? c.crlPoints.join("\n") : null, "mono");
-    kv.add("CA issuers (AIA)", isArr(c.issuerUrls) ? c.issuerUrls.join("\n") : null, "mono");
-    if (c.sctCount) kv.add("SCTs", String(c.sctCount), null, "Embedded Certificate Transparency timestamps");
-    kv.add("Extensions", listOrCollapsible(c.extensions, 6));
+    kv.add(_t("CA issuers (AIA)"), isArr(c.issuerUrls) ? c.issuerUrls.join("\n") : null, "mono");
+    if (c.sctCount) kv.add("SCTs", String(c.sctCount), null, _t("Embedded Certificate Transparency timestamps"));
+    kv.add(_t("Extensions"), listOrCollapsible(c.extensions, 6));
     // SSH
-    kv.add("SSH key type", c.sshKeyType, "mono");
-    kv.add("SSH cert type", c.sshCertType);
-    kv.add("Key ID", c.sshKeyId, "mono");
-    kv.add("Principals", isArr(c.sshPrincipals) ? chips(c.sshPrincipals) : null);
-    kv.add("Signing CA", c.sshCaKey, "mono");
-    kv.add("Critical options", isArr(c.sshCriticalOptions) ? chips(c.sshCriticalOptions) : null);
-    kv.add("SSH extensions", isArr(c.sshExtensions) ? chips(c.sshExtensions) : null);
-    kv.add("Comment", c.comment);
-    kv.add("Source", c.source, "mono");
+    kv.add(_t("SSH key type"), c.sshKeyType, "mono");
+    kv.add(_t("SSH cert type"), c.sshCertType);
+    kv.add(_t("Key ID"), c.sshKeyId, "mono");
+    kv.add(_t("Principals"), isArr(c.sshPrincipals) ? chips(c.sshPrincipals) : null);
+    kv.add(_t("Signing CA"), c.sshCaKey, "mono");
+    kv.add(_t("Critical options"), isArr(c.sshCriticalOptions) ? chips(c.sshCriticalOptions) : null);
+    kv.add(_t("SSH extensions"), isArr(c.sshExtensions) ? chips(c.sshExtensions) : null);
+    kv.add(_t("Comment"), c.comment);
+    kv.add(_t("Source"), c.source, "mono");
     if (c.change) {
       const ch = c.change;
       if (ch.status === "changed" && isArr(ch.changes)) {
-        kv.add(ch.renewal ? "Renewal" : "Changes", el("ul", { class: "plain changes" + (changeSerious(ch) ? " serious" : "") },
+        kv.add(ch.renewal ? _t("Renewal") : _t("Changes"), el("ul", { class: "plain changes" + (changeSerious(ch) ? " serious" : "") },
           ch.changes.map((x) => el("li", { text: x }))));
       }
-      kv.add("Previous SHA-256", ch.status === "changed" ? fpRow(ch.previousFingerprint, "previous SHA-256 fingerprint") : null, null, "Fingerprint seen at the previous check");
-      kv.add("First seen", fmtDate(ch.firstSeen), null, "First time the certificate cache recorded this key");
-      kv.add("Last checked", fmtDate(ch.lastSeen), null, "Previous check that saw it");
-      kv.add("Cache key", ch.cacheKey, "mono");
+      kv.add(_t("Previous SHA-256"), ch.status === "changed" ? fpRow(ch.previousFingerprint, "previous SHA-256 fingerprint") : null, null, "Fingerprint seen at the previous check");
+      kv.add(_t("First seen"), fmtDate(ch.firstSeen), null, "First time the certificate cache recorded this key");
+      kv.add(_t("Last checked"), fmtDate(ch.lastSeen), null, "Previous check that saw it");
+      kv.add(_t("Cache key"), ch.cacheKey, "mono");
     }
-    kv.add("SHA-256", fpRow(c.fingerprintSha256, "SHA-256 fingerprint"));
-    kv.add("SHA-1", fpRow(c.fingerprintSha1, "SHA-1 fingerprint"));
-    kv.add("SPKI SHA-256", fpRow(c.spkiSha256, "SPKI SHA-256 pin"), null, "Base64 SHA-256 of the SubjectPublicKeyInfo (pinning)");
+    kv.add("SHA-256", fpRow(c.fingerprintSha256, _t("SHA-256 fingerprint")));
+    kv.add("SHA-1", fpRow(c.fingerprintSha1, _t("SHA-1 fingerprint")));
+    kv.add("SPKI SHA-256", fpRow(c.spkiSha256, _t("SPKI SHA-256 pin")), null, _t("Base64 SHA-256 of the SubjectPublicKeyInfo (pinning)"));
     // make multi-line URL lists render one per line
     for (const dd of kv.querySelectorAll("dd.mono")) dd.style.whiteSpace = "pre-line";
     card.appendChild(kv);
 
     if (isArr(c.findings)) {
       const open = sevRank(worstOf(c.findings)) >= 3;
-      const d = el("details", { class: "inline" }, el("summary", { text: "Findings (" + c.findings.length + ")" }),
+      const d = el("details", { class: "inline" }, el("summary", { text: _t("Findings ({n})", { n: c.findings.length }) }),
         findingsTable(c.findings, opts.key || ("cert:" + (c.fingerprintSha256 || c.serial || certTitle(c)))));
       d.open = open;
       card.appendChild(d);
@@ -787,18 +854,18 @@
 
   // ------------------------------------------------- RDP / IKE / DNS(SEC)
   const PROTO_NAMES = { tls: "TLS", ssh: "SSH", rdp: "RDP", ike: "IKE", dns: "DNS", dnssec: "DNSSEC" };
-  const protoName = (p) => PROTO_NAMES[p] || p || "unknown";
+  const protoName = (p) => PROTO_NAMES[p] || _v("proto", p || "unknown");
   function protoPill(p) {
     return el("span", { class: "proto proto-svc proto-" + (PROTO_NAMES[p] ? p : "other"), text: protoName(p) });
   }
   // tick: ✓ / ✗ / — with colour; good = which value is good (null = neutral).
   function tick(v, good, title) {
-    if (v !== true && v !== false) return el("span", { class: "no", text: "—", title: title || "unknown" });
+    if (v !== true && v !== false) return el("span", { class: "no", text: "—", title: title || _t("unknown") });
     const ok = good === null || good === undefined ? null : v === good;
-    return el("span", { class: ok === null ? "" : ok ? "yes" : "no-bad", text: v ? "✓" : "✗", title: (title ? title + ": " : "") + (v ? "yes" : "no") });
+    return el("span", { class: ok === null ? "" : ok ? "yes" : "no-bad", text: v ? "✓" : "✗", title: (title ? title + ": " : "") + (v ? _t("yes") : _t("no")) });
   }
   function acceptPill(supported, bad) {
-    return el("span", { class: "vstat " + (supported ? (bad ? "vs-bad" : "vs-ok") : "vs-na"), text: supported ? "accepted" : "refused" });
+    return el("span", { class: "vstat " + (supported ? (bad ? "vs-bad" : "vs-ok") : "vs-na"), text: supported ? _t("accepted") : _t("refused") });
   }
   function kvCellNode(label, node, tip) {
     return el("div", { class: "kv-cell", title: tip || "" }, el("span", { class: "k", text: label }), el("span", { class: "v" }, node));
@@ -807,45 +874,45 @@
   function rdpBox(r, key) {
     const out = [];
     const g = el("div", { class: "kv-grid" });
-    g.appendChild(boolCell("NLA required", !!r.nlaRequired, { good: true, bad: "warn", tip: "The server only accepts CredSSP (Network Level Authentication)" }));
-    g.appendChild(boolCell("Standard RDP security", !!r.standardSecurity, { good: false, tip: "Legacy RDP encryption: RC4, no server authentication" }));
+    g.appendChild(boolCell(_t("NLA required"), !!r.nlaRequired, { good: true, bad: "warn", tip: _t("The server only accepts CredSSP (Network Level Authentication)") }));
+    g.appendChild(boolCell(_t("Standard RDP security"), !!r.standardSecurity, { good: false, tip: _t("Legacy RDP encryption: RC4, no server authentication") }));
     out.push(g);
     if (isArr(r.protocols)) {
       out.push(dataTable({
         key: key + ":rdp", rows: r.protocols,
         cols: [
-          { h: "Security protocol", get: (x) => x.name },
-          { h: "Accepted", type: "bool", get: (x) => !!x.supported },
-          { h: "Detail", get: (x) => x.detail },
+          { h: _t("Security protocol"), get: (x) => x.name },
+          { h: _t("Accepted"), type: "bool", get: (x) => !!x.supported },
+          { h: _t("Detail"), get: (x) => x.detail },
         ],
         row: (x) => {
           const legacy = /standard/i.test(x.name || "");
           return el("tr", { class: x.supported && legacy ? "row-bad" : null },
-            td(x.name || "", "nowrap", x.flag !== undefined ? "flag 0x" + Number(x.flag).toString(16) : null),
+            td(x.name || "", "nowrap", x.flag !== undefined ? _t("flag {f}", { f: "0x" + Number(x.flag).toString(16) }) : null),
             td(acceptPill(!!x.supported, legacy), "nowrap"),
             td(x.detail || "", "dim"));
         },
       }));
     }
-    if (r.error) out.push(el("p", { class: "error", text: "RDP error: " + r.error }));
-    return sub("RDP security", null, out);
+    if (r.error) out.push(el("p", { class: "error", text: _t("RDP error: {err}", { err: r.error }) }));
+    return sub(_t("RDP security"), null, out);
   }
 
   const IKE_REFUSED = new Set(); // service keys whose refused transforms are shown
   function ikeBox(k, key) {
     const g = el("div", { class: "kv-grid" });
-    g.appendChild(kvCellNode("Port", [String(k.port || ""), k.natt ? el("span", { class: "tag tag-active", text: "NAT-T", title: "Probed with the RFC 3948 non-ESP marker" }) : null]));
+    g.appendChild(kvCellNode(_t("Port"), [String(k.port || ""), k.natt ? el("span", { class: "tag tag-active", text: "NAT-T", title: _t("Probed with the RFC 3948 non-ESP marker") }) : null]));
     g.appendChild(boolCell("IKEv2", !!k.ikev2, { good: true, bad: "warn" }));
-    g.appendChild(boolCell("IKEv1 Main Mode", !!k.ikev1MainMode, { good: false, tip: "IKEv1 is deprecated (RFC 9395)" }));
-    g.appendChild(boolCell("IKEv1 Aggressive", !!k.ikev1Aggressive, { good: false, tip: "Aggressive mode exposes the identity and a crackable hash" }));
-    g.appendChild(boolCell("Aggressive + PSK", !!k.ikev1AggressivePsk, { good: false, tip: "The response hash allows offline cracking of the pre-shared key" }));
-    g.appendChild(textCell("Preferred DH group", k.preferredGroup, "mono"));
-    g.appendChild(boolCell("Cookie required", !!k.cookieRequired, { good: null, tip: "DoS protection (anti-clogging cookie)" }));
-    g.appendChild(boolCell("Fragmentation", !!k.fragmentation, { good: null, tip: "IKEv2 message fragmentation (RFC 7383)" }));
-    g.appendChild(boolCell("Intermediate exchange", !!k.intermediateExchange, { good: null, tip: "RFC 9242 IKE_INTERMEDIATE (needed for large PQ key exchanges)" }));
-    g.appendChild(textCell("CERTREQ CAs", String(k.certRequests || 0), null, "CA hashes the responder requests certificates for"));
+    g.appendChild(boolCell(_t("IKEv1 Main Mode"), !!k.ikev1MainMode, { good: false, tip: _t("IKEv1 is deprecated (RFC 9395)") }));
+    g.appendChild(boolCell(_t("IKEv1 Aggressive"), !!k.ikev1Aggressive, { good: false, tip: _t("Aggressive mode exposes the identity and a crackable hash") }));
+    g.appendChild(boolCell(_t("Aggressive + PSK"), !!k.ikev1AggressivePsk, { good: false, tip: _t("The response hash allows offline cracking of the pre-shared key") }));
+    g.appendChild(textCell(_t("Preferred DH group"), k.preferredGroup, "mono"));
+    g.appendChild(boolCell(_t("Cookie required"), !!k.cookieRequired, { good: null, tip: _t("DoS protection (anti-clogging cookie)") }));
+    g.appendChild(boolCell(_t("Fragmentation"), !!k.fragmentation, { good: null, tip: _t("IKEv2 message fragmentation (RFC 7383)") }));
+    g.appendChild(boolCell(_t("Intermediate exchange"), !!k.intermediateExchange, { good: null, tip: _t("RFC 9242 IKE_INTERMEDIATE (needed for large PQ key exchanges)") }));
+    g.appendChild(textCell(_t("CERTREQ CAs"), String(k.certRequests || 0), null, _t("CA hashes the responder requests certificates for")));
     const out = [g];
-    if (isArr(k.vendorIds)) out.push(el("div", { class: "algs-row" }, el("span", { class: "lbl", text: "Vendor IDs: " }), chips(k.vendorIds)));
+    if (isArr(k.vendorIds)) out.push(el("div", { class: "algs-row" }, el("span", { class: "lbl", text: _t("Vendor IDs: ") }), chips(k.vendorIds)));
     if (isArr(k.transforms)) {
       const box = el("div");
       const nRef = k.transforms.filter((t) => !t.supported).length;
@@ -854,24 +921,24 @@
         const showRef = IKE_REFUSED.has(key);
         const rows = showRef ? k.transforms : k.transforms.filter((t) => t.supported);
         box.appendChild(el("div", { class: "toolbar slim" },
-          el("span", { class: "no", text: rows.length + " of " + k.transforms.length + " transforms" }),
+          el("span", { class: "no", text: _t("{n} of {total} transforms", { n: rows.length, total: k.transforms.length }) }),
           nRef ? el("button", {
-            type: "button", class: "small-btn", text: showRef ? "Hide refused" : "Show refused (" + nRef + ")", attrs: { "aria-pressed": String(showRef) },
+            type: "button", class: "small-btn", text: showRef ? _t("Hide refused") : _t("Show refused ({n})", { n: nRef }), attrs: { "aria-pressed": String(showRef) },
             on: { click: () => { if (showRef) IKE_REFUSED.delete(key); else IKE_REFUSED.add(key); paint(); } },
           }) : null));
         box.appendChild(dataTable({
           key: key + ":ike", rows,
           cols: [
-            { h: "Type", get: (t) => t.type },
-            { h: "Transform", get: (t) => t.name },
-            { h: "Key len", type: "num", get: (t) => t.keyLength },
-            { h: "Accepted", type: "bool", get: (t) => !!t.supported },
-            { h: "Strength", type: "str", get: (t) => t.strength },
-            { h: "Quantum", type: "q", get: (t) => t.quantum },
-            { h: "Note", get: (t) => t.note },
+            { h: _t("Type"), get: (t) => t.type },
+            { h: _t("Transform"), get: (t) => t.name },
+            { h: _t("Key len"), type: "num", get: (t) => t.keyLength },
+            { h: _t("Accepted"), type: "bool", get: (t) => !!t.supported },
+            { h: _t("Strength"), type: "str", get: (t) => t.strength },
+            { h: _t("Quantum"), type: "q", get: (t) => t.quantum },
+            { h: _t("Note"), get: (t) => t.note },
           ],
           row: (t) => el("tr", { class: t.supported ? null : "row-dim" },
-            td(t.type || "", "dim nowrap"),
+            td(_v("iketype", t.type) || "", "dim nowrap"),
             td(t.name || "", "mono", t.id !== undefined ? "ID " + t.id : null),
             td(t.keyLength ? String(t.keyLength) : "", "num"),
             td(acceptPill(!!t.supported, false), "nowrap"),
@@ -881,66 +948,66 @@
         }));
       };
       paint();
-      out.push(subCollapsible("Transforms", k.transforms.length, true, box));
+      out.push(subCollapsible(_t("Transforms"), k.transforms.length, true, box));
     }
-    if (k.error) out.push(el("p", { class: "error", text: "IKE error: " + k.error }));
-    return sub("IKE / IPsec", null, out);
+    if (k.error) out.push(el("p", { class: "error", text: _t("IKE error: {err}", { err: k.error }) }));
+    return sub(_t("IKE / IPsec"), null, out);
   }
 
   function dnsServerBox(d) {
     const g = el("div", { class: "kv-grid" });
-    g.appendChild(kvCellNode("Transport", el("span", { class: "pill-row" },
+    g.appendChild(kvCellNode(_t("Transport"), el("span", { class: "pill-row" },
       el("span", { class: "proto " + (d.udp ? "proto-good" : "proto-off"), text: "UDP" }),
       el("span", { class: "proto " + (d.tcp ? "proto-good" : "proto-off"), text: "TCP" }))));
-    g.appendChild(boolCell("Recursive", !!d.recursive, { good: null, tip: "Answers recursive queries" }));
-    g.appendChild(boolCell("Open resolver", !!d.openResolver, { good: false, tip: "Recursion for anyone: usable for amplification DDoS" }));
-    g.appendChild(boolCell("Validates DNSSEC", d.validatesDnssec === undefined ? null : d.validatesDnssec, { good: true, bad: "warn" }));
-    g.appendChild(boolCell("EDNS", !!d.edns, { good: true, bad: "warn", tip: "EDNS(0) support" }));
-    g.appendChild(textCell("Version", d.version, "mono", "version.bind answer (hide it to reduce information disclosure)"));
-    return sub("DNS server", null, g, d.error && !d.zone ? el("p", { class: "error", text: "DNS error: " + d.error }) : null);
+    g.appendChild(boolCell(_t("Recursive"), !!d.recursive, { good: null, tip: _t("Answers recursive queries") }));
+    g.appendChild(boolCell(_t("Open resolver"), !!d.openResolver, { good: false, tip: _t("Recursion for anyone: usable for amplification DDoS") }));
+    g.appendChild(boolCell(_t("Validates DNSSEC"), d.validatesDnssec === undefined ? null : d.validatesDnssec, { good: true, bad: "warn" }));
+    g.appendChild(boolCell("EDNS", !!d.edns, { good: true, bad: "warn", tip: _t("EDNS(0) support") }));
+    g.appendChild(textCell(_t("Version"), d.version, "mono", "version.bind answer (hide it to reduce information disclosure)"));
+    return sub(_t("DNS server"), null, g, d.error && !d.zone ? el("p", { class: "error", text: _t("DNS error: {err}", { err: d.error }) }) : null);
   }
 
   const DNS_ALGS = { 1: "RSAMD5", 3: "DSA", 5: "RSASHA1", 6: "DSA-NSEC3-SHA1", 7: "RSASHA1-NSEC3-SHA1", 8: "RSASHA256", 10: "RSASHA512", 12: "ECC-GOST", 13: "ECDSAP256SHA256", 14: "ECDSAP384SHA384", 15: "ED25519", 16: "ED448" };
   const dnsAlg = (n, name) => (name || DNS_ALGS[n] || "alg") + (n !== undefined ? " (" + n + ")" : "");
   function dnssecState(d) {
-    if (d.secure) return { cls: "vs-ok", text: "secure", tip: "DS → DNSKEY → RRSIG chain verified" };
-    if (d.signed) return { cls: "vs-bad", text: "signed, not secure", tip: "The zone is signed but the chain of trust does not validate" };
-    return { cls: "vs-na", text: "unsigned", tip: "No DNSSEC" };
+    if (d.secure) return { cls: "vs-ok", text: _t("secure"), tip: _t("DS → DNSKEY → RRSIG chain verified") };
+    if (d.signed) return { cls: "vs-bad", text: _t("signed, not secure"), tip: _t("The zone is signed but the chain of trust does not validate") };
+    return { cls: "vs-na", text: _t("unsigned"), tip: "No DNSSEC" };
   }
   function dnssecBox(d, key) {
     const st = dnssecState(d);
     const out = [];
     const kv = kvList();
-    kv.add("Zone", d.zone, "mono");
-    kv.add("Resolver", d.resolver || "system resolver", d.resolver ? "mono" : null);
-    kv.add("Status", el("span", { class: "pill-row" },
-      el("span", { class: "vstat " + (d.signed ? "vs-ok" : "vs-na"), text: d.signed ? "signed" : "not signed" }),
+    kv.add(_t("Zone"), d.zone, "mono");
+    kv.add(_t("Resolver"), d.resolver || _t("system resolver"), d.resolver ? "mono" : null);
+    kv.add(_t("Status"), el("span", { class: "pill-row" },
+      el("span", { class: "vstat " + (d.signed ? "vs-ok" : "vs-na"), text: d.signed ? _t("signed") : _t("not signed") }),
       el("span", { class: "vstat " + st.cls, text: st.text, title: st.tip })));
     if (d.denial) {
       const den = String(d.denial).toUpperCase();
       if (den === "NSEC") {
-        kv.add("Denial of existence", ["NSEC ", el("span", { class: "v-warn", text: "· zone walking possible", title: "NSEC chains let anyone enumerate every name in the zone" })]);
+        kv.add(_t("Denial of existence"), ["NSEC ", el("span", { class: "v-warn", text: _t("· zone walking possible"), title: _t("NSEC chains let anyone enumerate every name in the zone") })]);
       } else {
         const bad = (d.nsec3Iterations || 0) > 0 || !!d.nsec3Salt;
-        kv.add("Denial of existence", [d.denial, el("span", { class: bad ? "v-warn" : "no", text: " · iterations " + (d.nsec3Iterations || 0) + " · salt " + (d.nsec3Salt ? d.nsec3Salt : "none"), title: "RFC 9276: iterations should be 0 and the salt empty" }),
-          d.nsec3OptOut ? el("span", { class: "no", text: " · opt-out" }) : null]);
+        kv.add(_t("Denial of existence"), [d.denial, el("span", { class: bad ? "v-warn" : "no", text: " · " + _t("iterations {n}", { n: d.nsec3Iterations || 0 }) + " · " + _t("salt {s}", { s: d.nsec3Salt ? d.nsec3Salt : _t("none") }), title: _t("RFC 9276: iterations should be 0 and the salt empty") }),
+          d.nsec3OptOut ? el("span", { class: "no", text: _t(" · opt-out") }) : null]);
       }
     }
     out.push(kv);
-    if (d.error) out.push(el("p", { class: "error", text: "DNSSEC error: " + d.error }));
+    if (d.error) out.push(el("p", { class: "error", text: _t("DNSSEC error: {err}", { err: d.error }) }));
     if (isArr(d.keys)) {
-      out.push(subCollapsible("DNSKEY records", d.keys.length, true, dataTable({
+      out.push(subCollapsible(_t("DNSKEY records"), d.keys.length, true, dataTable({
         key: key + ":dnskeys", rows: d.keys,
         cols: [
-          { h: "Tag", type: "num", get: (x) => x.keyTag },
-          { h: "Role", get: (x) => x.role },
-          { h: "Algorithm", get: (x) => dnsAlg(x.algorithm, x.algorithmName) },
-          { h: "Bits", type: "num", get: (x) => x.bits },
-          { h: "Strength", type: "str", get: (x) => x.strength },
-          { h: "Quantum", type: "q", get: (x) => x.quantum },
+          { h: _t("Tag"), type: "num", get: (x) => x.keyTag },
+          { h: _t("Role"), get: (x) => x.role },
+          { h: _t("Algorithm"), get: (x) => dnsAlg(x.algorithm, x.algorithmName) },
+          { h: _t("Bits"), type: "num", get: (x) => x.bits },
+          { h: _t("Strength"), type: "str", get: (x) => x.strength },
+          { h: _t("Quantum"), type: "q", get: (x) => x.quantum },
         ],
         row: (x) => el("tr", null,
-          td(String(x.keyTag), "num mono", "flags " + x.flags),
+          td(String(x.keyTag), "num mono", _t("flags {f}", { f: x.flags })),
           td(x.role || "", "nowrap"),
           td(dnsAlg(x.algorithm, x.algorithmName), "mono"),
           td(x.bits ? String(x.bits) : "", "num"),
@@ -951,19 +1018,19 @@
     const algByTag = {};
     for (const x of d.keys || []) algByTag[x.algorithm] = x.algorithmName;
     if (isArr(d.ds)) {
-      out.push(subCollapsible("DS records (parent)", d.ds.length, true, dataTable({
+      out.push(subCollapsible(_t("DS records (parent)"), d.ds.length, true, dataTable({
         key: key + ":ds", rows: d.ds,
         cols: [
-          { h: "Tag", type: "num", get: (x) => x.keyTag },
-          { h: "Algorithm", get: (x) => dnsAlg(x.algorithm, algByTag[x.algorithm]) },
-          { h: "Digest", get: (x) => x.digestName || String(x.digestType) },
-          { h: "Matches DNSKEY", type: "bool", get: (x) => !!x.matchesDnskey },
+          { h: _t("Tag"), type: "num", get: (x) => x.keyTag },
+          { h: _t("Algorithm"), get: (x) => dnsAlg(x.algorithm, algByTag[x.algorithm]) },
+          { h: _t("Digest"), get: (x) => x.digestName || String(x.digestType) },
+          { h: _t("Matches DNSKEY"), type: "bool", get: (x) => !!x.matchesDnskey },
         ],
         row: (x) => el("tr", { class: x.matchesDnskey ? null : "row-bad" },
           td(String(x.keyTag), "num mono"),
           td(dnsAlg(x.algorithm, algByTag[x.algorithm]), "mono"),
           td([x.digestName || "", " ", el("span", { class: "no", text: "(" + x.digestType + ")" })], "nowrap"),
-          td(tick(!!x.matchesDnskey, true, "DS matches a DNSKEY"))),
+          td(tick(!!x.matchesDnskey, true, _t("DS matches a DNSKEY")))),
       })));
     }
     if (isArr(d.signatures)) {
@@ -971,17 +1038,17 @@
       // --sig-expiry-warn / --sig-expiry-crit, default 3 and 1 days.
       const lim = { warn: 3, crit: 1 };
       const nBad = d.signatures.filter((x) => x.valid === false).length;
-      out.push(subCollapsible("Signatures (RRSIG)", d.signatures.length + (nBad ? ", " + nBad + " invalid" : ""), true, dataTable({
+      out.push(subCollapsible(_t("Signatures (RRSIG)"), d.signatures.length + (nBad ? ", " + _t("{n} invalid", { n: nBad }) : ""), true, dataTable({
         key: key + ":rrsig", rows: d.signatures,
         cols: [
-          { h: "Covers", get: (x) => x.covers },
-          { h: "Tag", type: "num", get: (x) => x.keyTag },
-          { h: "Algorithm", get: (x) => dnsAlg(x.algorithm, algByTag[x.algorithm]) },
-          { h: "Inception", type: "date", get: (x) => x.inception },
-          { h: "Expiration", type: "date", get: (x) => x.expiration },
-          { h: "Days left", type: "num", get: (x) => x.daysLeft },
-          { h: "Valid", type: "bool", get: (x) => (x.valid === undefined || x.valid === null ? null : x.valid) },
-          { h: "Error", get: (x) => x.error },
+          { h: _t("Covers"), get: (x) => x.covers },
+          { h: _t("Tag"), type: "num", get: (x) => x.keyTag },
+          { h: _t("Algorithm"), get: (x) => dnsAlg(x.algorithm, algByTag[x.algorithm]) },
+          { h: _t("Inception"), type: "date", get: (x) => x.inception },
+          { h: _t("Expiration"), type: "date", get: (x) => x.expiration },
+          { h: _t("Days left"), type: "num", get: (x) => x.daysLeft },
+          { h: _t("Valid"), type: "bool", get: (x) => (x.valid === undefined || x.valid === null ? null : x.valid) },
+          { h: _t("Error"), get: (x) => x.error },
         ],
         row: (x) => {
           const dl = x.daysLeft;
@@ -993,7 +1060,7 @@
             td(fmtDate(x.inception), "nowrap dim"),
             td(fmtDate(x.expiration), "nowrap"),
             td(daysShort(dl, stt), "num nowrap"),
-            td(tick(x.valid === undefined || x.valid === null ? null : x.valid, true, "Signature verifies")),
+            td(tick(x.valid === undefined || x.valid === null ? null : x.valid, true, _t("Signature verifies"))),
             td(x.error ? el("span", { class: "error", text: x.error }) : ""));
         },
       })));
@@ -1005,24 +1072,24 @@
       for (const sr of Object.keys(cnt)) if (major === null || cnt[sr] > cnt[major]) major = sr;
       const differ = (n) => !!n.serial && major !== null && String(n.serial) !== major;
       const nDiff = d.nameservers.filter(differ).length;
-      out.push(subCollapsible("Nameservers", d.nameservers.length + (nDiff ? ", " + nDiff + " out of sync" : ""), true, dataTable({
+      out.push(subCollapsible(_t("Nameservers"), d.nameservers.length + (nDiff ? ", " + _t("{n} out of sync", { n: nDiff }) : ""), true, dataTable({
         key: key + ":ns", rows: d.nameservers,
         cols: [
-          { h: "Name", get: (n) => n.name },
+          { h: _t("Name"), get: (n) => n.name },
           { h: "IP", get: (n) => n.ip },
           { h: "UDP", type: "bool", get: (n) => !!n.udp },
           { h: "TCP", type: "bool", get: (n) => !!n.tcp },
-          { h: "SOA serial", type: "num", get: (n) => n.serial },
-          { h: "Recursion", type: "bool", title: "Answers recursive queries (should be off on authoritative servers)", get: (n) => !!n.recursion },
-          { h: "Error", get: (n) => n.error },
+          { h: _t("SOA serial"), type: "num", get: (n) => n.serial },
+          { h: _t("Recursion"), type: "bool", title: _t("Answers recursive queries (should be off on authoritative servers)"), get: (n) => !!n.recursion },
+          { h: _t("Error"), get: (n) => n.error },
         ],
         row: (n) => el("tr", { class: n.error ? "row-bad" : null },
           td(n.name || "", "mono"),
           td(n.ip || "", "mono dim"),
           td(tick(!!n.udp, true, "UDP")),
           td(tick(!!n.tcp, true, "TCP")),
-          td(n.serial ? el("span", { class: differ(n) ? "serial-diff" : "", text: String(n.serial), title: differ(n) ? "Differs from the majority serial " + major : "" }) : "", "num mono"),
-          td(n.recursion ? el("span", { class: "no-bad", text: "✓ open", title: "Recursion enabled" }) : el("span", { class: "no", text: "✗" })),
+          td(n.serial ? el("span", { class: differ(n) ? "serial-diff" : "", text: String(n.serial), title: differ(n) ? _t("Differs from the majority serial {s}", { s: major }) : "" }) : "", "num mono"),
+          td(n.recursion ? el("span", { class: "no-bad", text: "✓ " + _t("open"), title: _t("Recursion enabled") }) : el("span", { class: "no", text: "✗" })),
           td(n.error ? el("span", { class: "error", text: n.error }) : "")),
       })));
     }
@@ -1032,6 +1099,7 @@
   // ---------------------------------------------------------------- service
   function protoLabel(s) {
     const p = s.protocol || "unknown";
+    if (!PROTO_NAMES[p]) return _v("proto", p);
     if (p === "tls") return "TLS" + (s.tls && s.tls.starttls && s.tls.starttls !== "none" ? " (STARTTLS " + s.tls.starttls + ")" : "");
     return protoName(p);
   }
@@ -1040,8 +1108,8 @@
     if (typeof s.certDaysLeft !== "number") return null;
     const st = expiryState(s.certDaysLeft, s.findings);
     const d = s.certDaysLeft;
-    const txt = d < 0 ? "cert expired " + (-d) + " day" + (d === -1 ? "" : "s") + " ago" : "cert " + d + " day" + (d === 1 ? "" : "s") + " left";
-    return el("span", { class: "days-" + st, text: "📅 " + txt, title: "Earliest-expiring certificate" + (s.certExpiry ? ": " + fmtDate(s.certExpiry) : "") });
+    const txt = d < 0 ? _n("cert expired {n} day ago", "cert expired {n} days ago", -d) : _n("cert {n} day left", "cert {n} days left", d);
+    return el("span", { class: "days-" + st, text: "📅 " + txt, title: _t("Earliest-expiring certificate") + (s.certExpiry ? ": " + fmtDate(s.certExpiry) : "") });
   }
   function serviceCard(s, defaultOpen) {
     const w = worstOf(s.findings);
@@ -1063,35 +1131,35 @@
       meta.push(protoPill(s.protocol));
       if (s.ike) {
         if (s.ike.natt) meta.push(el("span", { class: "tag tag-active", text: "NAT-T" }));
-        if (s.ike.ikev1MainMode || s.ike.ikev1Aggressive) meta.push(el("span", { class: "vstat vs-bad", text: "IKEv1", title: "IKEv1 enabled (deprecated)" }));
+        if (s.ike.ikev1MainMode || s.ike.ikev1Aggressive) meta.push(el("span", { class: "vstat vs-bad", text: "IKEv1", title: _t("IKEv1 enabled (deprecated)") }));
       }
       if (s.dns && (s.dns.zone || s.protocol === "dnssec")) { const st = dnssecState(s.dns); meta.push(el("span", { class: "vstat " + st.cls, text: st.text, title: st.tip })); }
-      if (s.dns && s.dns.openResolver) meta.push(el("span", { class: "vstat vs-bad", text: "open resolver" }));
+      if (s.dns && s.dns.openResolver) meta.push(el("span", { class: "vstat vs-bad", text: _t("open resolver") }));
     } else {
-      meta.push(el("span", { text: s.protocol || "unknown" }));
+      meta.push(el("span", { text: _v("proto", s.protocol || "unknown") }));
     }
     meta.push(certExpiryMeta(s));
     // count pills cover low..critical; show a single pill when the worst is only info/ok
-    if (w && sevRank(w) < 2) meta.push(el("span", { title: "Worst finding" }, sevPill(w)));
+    if (w && sevRank(w) < 2) meta.push(el("span", { title: _t("Worst finding") }, sevPill(w)));
     meta.push(...sevCountPills(s.findings));
     const nv = vulnCount(s);
-    if (nv) meta.push(el("span", { class: "vstat vs-bad", text: nv + " vulnerable", title: "Confirmed vulnerabilities" }));
+    if (nv) meta.push(el("span", { class: "vstat vs-bad", text: _n("{n} vulnerability", "{n} vulnerabilities", nv), title: _t("Confirmed vulnerabilities") }));
     const nch = changedCount(s);
     if (nch) {
       const serious = svcCerts(s).some((c) => changeSerious(c.change));
-      meta.push(el("span", { class: "badge chg " + (serious ? "ch-bad" : "ch-warn"), text: nch + " cert" + (nch === 1 ? "" : "s") + " changed", title: "Certificates / host keys that differ from the previous check" }));
+      meta.push(el("span", { class: "badge chg " + (serious ? "ch-bad" : "ch-warn"), text: _n("{n} cert changed", "{n} certs changed", nch), title: _t("Certificates / host keys that differ from the previous check") }));
     }
-    if (s.quantum && s.quantum.keyExchange) meta.push(el("span", { title: "Key exchange quantum readiness" }, qPill(s.quantum.keyExchange)));
-    if (s.ip && s.ip !== s.host) meta.push(el("span", { class: "mono", text: s.ip, title: "IP address" }));
-    if (s.duration) meta.push(el("span", { text: "⏱ " + s.duration, title: "Scan duration" }));
+    if (s.quantum && s.quantum.keyExchange) meta.push(el("span", { title: _t("Key exchange quantum readiness") }, qPill(s.quantum.keyExchange)));
+    if (s.ip && s.ip !== s.host) meta.push(el("span", { class: "mono", text: s.ip, title: _t("IP address") }));
+    if (s.duration) meta.push(el("span", { text: "⏱ " + s.duration, title: _t("Scan duration") }));
     if (s.error) meta.push(el("span", { class: "error", text: s.error }));
     d.appendChild(el("summary", null,
       gradeBlock(s.grade, s.gradeIfTrusted),
       el("div", { class: "svc-title" },
         el("div", { class: "svc-name" }, hostport, s.service ? el("span", { class: "svc-service", text: " · " + s.service }) : " · " + protoLabel(s)),
-        s.target && s.target !== hostport && s.target !== s.host ? el("div", { class: "svc-meta", text: "target: " + s.target }) : null,
+        s.target && s.target !== hostport && s.target !== s.host ? el("div", { class: "svc-meta", text: _t("target: {t}", { t: s.target }) }) : null,
         el("div", { class: "svc-meta" }, meta),
-        isArr(s.gradeCaps) ? el("div", { class: "caps" }, el("span", { class: "caps-l", text: "Grade limited by:" }),
+        isArr(s.gradeCaps) ? el("div", { class: "caps" }, el("span", { class: "caps-l", text: _t("Grade limited by:") }),
           el("ul", null, s.gradeCaps.map((x) => el("li", { text: x })))) : null)));
     // body is built lazily on first open to keep large scans fast
     let built = false;
@@ -1100,9 +1168,9 @@
       if (built) return;
       built = true;
       const body = el("div", { class: "svc-body" });
-      if (s.error) body.appendChild(el("p", { class: "error", text: "Error: " + s.error }));
+      if (s.error) body.appendChild(el("p", { class: "error", text: _t("Error: {err}", { err: s.error }) }));
       body.appendChild(quantumBox(s.quantum) || document.createTextNode(""));
-      if (isArr(s.findings)) body.appendChild(subCollapsible("Findings", s.findings.length, true, findingsTable(s.findings, key)));
+      if (isArr(s.findings)) body.appendChild(subCollapsible(_t("Findings"), s.findings.length, true, findingsTable(s.findings, key)));
       if (s.rdp) body.appendChild(rdpBox(s.rdp, key));
       if (s.ike) body.appendChild(ikeBox(s.ike, key));
       if (s.dns && (s.protocol === "dns" || !s.dns.zone)) body.appendChild(dnsServerBox(s.dns));
@@ -1111,8 +1179,8 @@
         const vs = s.tls.vulnerabilities;
         const nInc = vs.filter((v) => v.status === "inconclusive").length;
         body.appendChild(subCollapsible(
-          ["Vulnerabilities ", nv ? el("span", { class: "vstat vs-bad", text: nv + " vulnerable" }) : el("span", { class: "vstat vs-ok", text: "none vulnerable" })],
-          vs.length + (nInc ? ", " + nInc + " inconclusive" : ""), true, vulnTable(vs, key)));
+          [_t("Vulnerabilities") + " ", nv ? el("span", { class: "vstat vs-bad", text: _n("{n} vulnerability", "{n} vulnerabilities", nv) }) : el("span", { class: "vstat vs-ok", text: _t("none vulnerable") })],
+          vs.length + (nInc ? ", " + _t("{n} inconclusive", { n: nInc }) : ""), true, vulnTable(vs, key)));
       }
       if (s.tls) appendKids(body, tlsSection(s.tls, key));
       if (s.ssh) appendKids(body, sshSection(s.ssh, key));
@@ -1134,16 +1202,16 @@
     const meta = [];
     if (f.format) meta.push(el("span", { text: f.format }));
     meta.push(el("span", { text: fmtSize(f.size) }));
-    meta.push(el("span", { text: items.length + " item" + (items.length === 1 ? "" : "s") }));
+    meta.push(el("span", { text: _n("{n} item", "{n} items", items.length) }));
     if (w && sevRank(w) < 2) meta.push(sevPill(w));
     meta.push(...sevCountPills(all));
-    if (isArr(f.errors)) meta.push(el("span", { class: "error", text: f.errors.length + " error" + (f.errors.length === 1 ? "" : "s") }));
+    if (isArr(f.errors)) meta.push(el("span", { class: "error", text: _n("{n} error", "{n} errors", f.errors.length) }));
     d.appendChild(el("summary", null,
       el("span", { class: "grade grade-none", text: "📄", attrs: { "aria-hidden": "true" } }),
-      el("div", { class: "svc-title" }, el("div", { class: "svc-name", text: f.name || "(unnamed)" }), el("div", { class: "svc-meta" }, meta))));
+      el("div", { class: "svc-title" }, el("div", { class: "svc-name", text: f.name || _t("(unnamed)") }), el("div", { class: "svc-meta" }, meta))));
     const body = el("div", { class: "svc-body" });
     if (isArr(f.errors)) body.appendChild(el("ul", { class: "plain" }, f.errors.map((e) => el("li", { class: "error", text: e }))));
-    if (!items.length && !isArr(f.errors)) body.appendChild(el("p", { class: "empty", text: "No certificates or keys recognised." }));
+    if (!items.length && !isArr(f.errors)) body.appendChild(el("p", { class: "empty", text: _t("No certificates or keys recognised.") }));
     items.forEach((it, i) => body.appendChild(certCard(it, { key: "file:" + f.name + "#" + i })));
     d.appendChild(body);
     return d;
@@ -1154,8 +1222,8 @@
   function mtaModePill(mode) {
     const m = mode || "";
     return el("span", {
-      class: "badge " + (MODE_CLS[m] || "mode-bad"), text: m ? "MTA-STS " + m : "no MTA-STS",
-      title: m === "enforce" ? "Senders must use verified TLS" : m === "testing" ? "Policy published but only reported, not enforced" : "No enforced MTA-STS policy: STARTTLS can be stripped",
+      class: "badge " + (MODE_CLS[m] || "mode-bad"), text: m ? "MTA-STS " + _v("mtamode", m) : _t("no MTA-STS"),
+      title: m === "enforce" ? _t("Senders must use verified TLS") : m === "testing" ? _t("Policy published but only reported, not enforced") : _t("No enforced MTA-STS policy: STARTTLS can be stripped"),
     });
   }
   function mailCard(m, defaultOpen) {
@@ -1163,25 +1231,25 @@
     const d = el("details", { class: "svc w-" + (m.error && !w ? "high" : (w || "none")), dataset: { key: "mail:" + m.domain, filter: ["mail", m.domain].concat(m.mx || []).join(" ").toLowerCase() } });
     d.open = defaultOpen;
     const meta = [mtaModePill(m.mtaStsMode),
-      el("span", { class: "badge " + (m.tlsRpt ? "mode-good" : "mode-warn"), text: m.tlsRpt ? "TLS-RPT" : "no TLS-RPT", title: "SMTP TLS reporting (RFC 8460)" }),
+      el("span", { class: "badge " + (m.tlsRpt ? "mode-good" : "mode-warn"), text: m.tlsRpt ? "TLS-RPT" : _t("no TLS-RPT"), title: _t("SMTP TLS reporting (RFC 8460)") }),
       el("span", { text: (m.mx || []).length + " MX" })];
     if (w && sevRank(w) < 2) meta.push(sevPill(w));
     meta.push(...sevCountPills(m.findings));
     if (m.error) meta.push(el("span", { class: "error", text: m.error }));
     d.appendChild(el("summary", null,
       el("span", { class: "grade grade-none", text: "✉", attrs: { "aria-hidden": "true" } }),
-      el("div", { class: "svc-title" }, el("div", { class: "svc-name" }, m.domain || "?", el("span", { class: "svc-service", text: " · mail policy" })), el("div", { class: "svc-meta" }, meta))));
+      el("div", { class: "svc-title" }, el("div", { class: "svc-name" }, m.domain || "?", el("span", { class: "svc-service", text: " · " + _t("mail policy") })), el("div", { class: "svc-meta" }, meta))));
     const body = el("div", { class: "svc-body" });
-    if (m.error) body.appendChild(el("p", { class: "error", text: "Error: " + m.error }));
+    if (m.error) body.appendChild(el("p", { class: "error", text: _t("Error: {err}", { err: m.error }) }));
     const kv = kvList();
-    kv.add("MX hosts", isArr(m.mx) ? chips(m.mx) : el("span", { class: "no", text: "none found" }));
-    kv.add("MTA-STS mode", mtaModePill(m.mtaStsMode));
-    kv.add("MTA-STS record", m.mtaStsTxt, "mono", "_mta-sts TXT record");
-    kv.add("Policy MX", isArr(m.mtaStsMx) ? chips(m.mtaStsMx) : null, null, "mx: patterns in the MTA-STS policy file");
-    if (m.mtaStsMaxAge) kv.add("Policy max-age", m.mtaStsMaxAge + " s (" + Math.floor(m.mtaStsMaxAge / 86400) + " days)");
-    kv.add("TLS-RPT", m.tlsRpt || el("span", { class: "v-warn", text: "not published" }), m.tlsRpt ? "mono" : null, "_smtp._tls TXT record");
+    kv.add(_t("MX hosts"), isArr(m.mx) ? chips(m.mx) : el("span", { class: "no", text: _t("none found") }));
+    kv.add(_t("MTA-STS mode"), mtaModePill(m.mtaStsMode));
+    kv.add(_t("MTA-STS record"), m.mtaStsTxt, "mono", "_mta-sts TXT record");
+    kv.add(_t("Policy MX"), isArr(m.mtaStsMx) ? chips(m.mtaStsMx) : null, null, "mx: patterns in the MTA-STS policy file");
+    if (m.mtaStsMaxAge) kv.add(_t("Policy max-age"), fmtNum(m.mtaStsMaxAge) + " s (" + _n("{n} day", "{n} days", Math.floor(m.mtaStsMaxAge / 86400)) + ")");
+    kv.add("TLS-RPT", m.tlsRpt || el("span", { class: "v-warn", text: _t("not published") }), m.tlsRpt ? "mono" : null, "_smtp._tls TXT record");
     body.appendChild(kv);
-    if (isArr(m.findings)) body.appendChild(subCollapsible("Findings", m.findings.length, true, findingsTable(m.findings, "mail:" + m.domain)));
+    if (isArr(m.findings)) body.appendChild(subCollapsible(_t("Findings"), m.findings.length, true, findingsTable(m.findings, "mail:" + m.domain)));
     d.appendChild(body);
     return d;
   }
@@ -1218,76 +1286,124 @@
   }
 
   // ---------------------------------------------------------- whole result
-  function summaryStats(r) {
+  // Summary tiles double as filters: each tile definition carries predicates
+  // for services (svc), file items (item) and mail domains (mail). A kind
+  // without a predicate is hidden while that tile filter is active.
+  const PQ_OK = (q) => q === "pq-hybrid" || q === "post-quantum";
+  const hasSev = (findings, sev) => (findings || []).some((f) => (f.severity || "info") === sev);
+  const expirySoon = (findings) => (findings || []).some((f) => f.category === "expiry" && (f.severity === "medium" || f.severity === "high"));
+  function tileDefs(r) {
     const svcs = r.services || [], files = r.files || [], mail = r.mail || [];
     const S = r.stats || computeStats(r);
-    const tiles = [];
-    const stat = (n, l, tip, cls) => tiles.push(el("div", { class: "stat" + (cls ? " " + cls : ""), title: tip || "" }, el("div", { class: "n", text: String(n) }), el("div", { class: "l", text: l })));
-    const plural = (n, w) => n + " " + w + (n === 1 ? "" : "s");
-    const grades = [];
+    const defs = [];
+    const add = (d) => { defs.push(d); return d; };
     if (svcs.length) {
-      stat(svcs.length, "services");
+      add({ id: "svc", n: svcs.length, label: N_("services"), svc: () => true });
       const byP = S.byProtocol || {};
       let known = 0;
       for (const p of Object.keys(PROTO_NAMES)) {
         const n = byP[p] || 0;
         known += n;
-        if (n) stat(n, PROTO_NAMES[p], plural(n, "service") + " detected as " + PROTO_NAMES[p]);
+        if (n) add({ id: "proto:" + p, n, label: PROTO_NAMES[p], raw: true, tip: () => _n("{n} service detected as {p}", "{n} services detected as {p}", n, { p: PROTO_NAMES[p] }), svc: (s) => s.protocol === p });
       }
       const other = svcs.length - known;
-      if (other) stat(other, "closed / other", "Closed or disabled ports, errors or unknown protocols");
+      if (other) add({ id: "proto:other", n: other, label: N_("closed / other"), tip: N_("Closed or disabled ports, errors or unknown protocols"), svc: (s) => !PROTO_NAMES[s.protocol] });
       const tls = svcs.filter((s) => s.tls).length;
       const ikes = svcs.filter((s) => s.ike);
       if (ikes.length) {
-        const n = ikes.filter((s) => s.ike.ikev1MainMode || s.ike.ikev1Aggressive).length;
-        stat(n, "IKEv1 enabled", "IKE responders still answering IKEv1 (deprecated by RFC 9395)", n ? "stat-bad" : "stat-good");
+        const pr = (s) => !!s.ike && !!(s.ike.ikev1MainMode || s.ike.ikev1Aggressive);
+        const n = svcs.filter(pr).length;
+        add({ id: "ikev1", n, label: N_("IKEv1 enabled"), tip: N_("IKE responders still answering IKEv1 (deprecated by RFC 9395)"), cls: n ? "stat-bad" : "stat-good", svc: pr });
       }
-      const zones = svcs.filter((s) => s.dns && (s.dns.zone || s.protocol === "dnssec"));
-      if (zones.length) {
-        const n = zones.filter((s) => !(s.dns.signed && s.dns.secure)).length;
-        stat(n, "DNSSEC insecure", "Zones that are unsigned or whose chain of trust does not validate", n ? "stat-bad" : "stat-good");
+      const isZone = (s) => !!s.dns && !!(s.dns.zone || s.protocol === "dnssec");
+      if (svcs.some(isZone)) {
+        const pr = (s) => isZone(s) && !(s.dns.signed && s.dns.secure);
+        const n = svcs.filter(pr).length;
+        add({ id: "dnssec-insecure", n, label: N_("DNSSEC insecure"), tip: N_("Zones that are unsigned or whose chain of trust does not validate"), cls: n ? "stat-bad" : "stat-good", svc: pr });
       }
       const by = S.byTlsVersion || {}, best = S.byBestTls || {};
       for (const v of TLS_VERSIONS) {
         const n = by[v] || 0;
         const legacy = tlsRank(v) <= 3;
         if (!n && (legacy || !tls)) continue;
-        stat(n, v, plural(n, "service") + " accept " + v + "; " + (best[v] || 0) + " have it as their newest version",
-          n ? (tlsRank(v) <= 1 ? "stat-bad" : legacy ? "stat-warn" : "stat-good") : "");
+        add({
+          id: "tlsv:" + v, n, label: v, raw: true,
+          tip: () => _n("{n} service accepts {v}", "{n} services accept {v}", n, { v }) + "; " + _n("{n} has it as its newest version", "{n} have it as their newest version", best[v] || 0),
+          cls: n ? (tlsRank(v) <= 1 ? "stat-bad" : legacy ? "stat-warn" : "stat-good") : "",
+          svc: (s) => !!s.tls && (s.tls.protocols || []).some((p) => p.supported && p.name === v),
+        });
       }
       const pq = typeof S.pqKeyExchange === "number" ? S.pqKeyExchange : 0;
       const kexSvcs = svcs.filter((s) => s.tls || s.ssh || s.ike).length;
-      if (kexSvcs) stat(pq + "/" + kexSvcs, "PQ key exchange", "TLS / SSH / IKE services offering a hybrid or post-quantum key exchange", pq ? "stat-good" : "stat-warn");
-      const vs = svcs.filter((s) => vulnCount(s) > 0).length;
-      const names = Object.keys(S.vulnerable || {}).map((k) => k + ": " + S.vulnerable[k]).join(", ");
-      if (tls) stat(vs, "vulnerable", "Services with at least one confirmed vulnerability" + (names ? " — " + names : ""), vs ? "stat-bad" : "stat-good");
-      for (const g of GRADE_LIST) {
-        const n = (S.byGrade || {})[g];
-        if (n) grades.push(el("div", { class: "stat stat-grade", title: plural(n, "service") + " graded " + g }, gradeBadge(g, null, true), el("div", { class: "n", text: String(n) })));
+      if (kexSvcs) add({ id: "pq", n: pq, shown: () => fmtNum(pq) + "/" + fmtNum(kexSvcs), label: N_("PQ key exchange"), tip: N_("TLS / SSH / IKE services offering a hybrid or post-quantum key exchange"), cls: pq ? "stat-good" : "stat-warn", svc: (s) => !!s.quantum && PQ_OK(s.quantum.keyExchange) });
+      if (tls) {
+        const vs = svcs.filter((s) => vulnCount(s) > 0).length;
+        const names = Object.keys(S.vulnerable || {}).map((k) => k + ": " + S.vulnerable[k]).join(", ");
+        add({ id: "vuln", n: vs, label: N_("vulnerable"), tip: () => _t("Services with at least one confirmed vulnerability") + (names ? " — " + names : ""), cls: vs ? "stat-bad" : "stat-good", svc: (s) => vulnCount(s) > 0 });
       }
     }
     if (svcs.length || files.length) {
-      stat(S.expired || 0, "expired certs", "Expired certificates", S.expired ? "stat-bad" : "");
-      stat(S.expiringSoon || 0, "expiring soon", "Certificates within the expiry warning / critical limits", S.expiringSoon ? "stat-warn" : "");
+      add({ id: "expired", n: S.expired || 0, label: N_("expired certs"), tip: N_("Expired certificates"), cls: S.expired ? "stat-bad" : "", svc: (s) => typeof s.certDaysLeft === "number" && s.certDaysLeft < 0, item: (it) => typeof it.daysLeft === "number" && it.daysLeft < 0 });
+      add({ id: "expiring", n: S.expiringSoon || 0, label: N_("expiring soon"), tip: N_("Certificates within the expiry warning / critical limits"), cls: S.expiringSoon ? "stat-warn" : "", svc: (s) => expirySoon(s.findings), item: (it) => expirySoon(it.findings) });
       const certs = [];
       for (const s of svcs) certs.push(...svcCerts(s));
       for (const f of files) certs.push(...(f.items || []));
-      const tracked = certs.filter((c) => c.change);
-      if (tracked.length) {
-        const nChanged = tracked.filter((c) => c.change.status === "changed").length;
-        const nNew = tracked.filter((c) => c.change.status === "new").length;
-        stat(nChanged, "changed certs", "Certificates / host keys that differ from the previous check", nChanged ? "stat-bad" : "stat-good");
-        stat(nNew, "new certs", "Certificates / host keys seen for the first time", nNew ? "stat-new" : "");
+      if (certs.some((c) => c.change)) {
+        const chg = (st) => (c) => !!c.change && c.change.status === st;
+        const nChanged = certs.filter(chg("changed")).length, nNew = certs.filter(chg("new")).length;
+        add({ id: "changed", n: nChanged, label: N_("changed certs"), tip: N_("Certificates / host keys that differ from the previous check"), cls: nChanged ? "stat-bad" : "stat-good", svc: (s) => svcCerts(s).some(chg("changed")), item: chg("changed") });
+        add({ id: "new", n: nNew, label: N_("new certs"), tip: N_("Certificates / host keys seen for the first time"), cls: nNew ? "stat-new" : "", svc: (s) => svcCerts(s).some(chg("new")), item: chg("new") });
       }
     }
-    if (mail.length) stat(mail.length, "mail domains");
+    if (mail.length) add({ id: "mail", n: mail.length, label: N_("mail domains"), mail: () => true });
     if (files.length) {
-      stat(files.length, "files");
-      stat(files.reduce((a, f) => a + (f.items ? f.items.length : 0), 0), "items");
+      add({ id: "files", n: files.length, label: N_("files"), item: () => true, fileAll: true });
+      add({ id: "items", n: files.reduce((a, f) => a + (f.items ? f.items.length : 0), 0), label: N_("items"), item: () => true });
     }
     const c = S.bySeverity || {};
-    for (const s of ["critical", "high", "medium"]) if (c[s]) stat(c[s], s, plural(c[s], s + " finding"), "stat-" + s);
-    return el("div", { class: "summary-wrap" }, el("div", { class: "summary" }, tiles), grades.length ? el("div", { class: "summary grades" }, grades) : null);
+    for (const sv of ["critical", "high", "medium"]) {
+      if (!c[sv]) continue;
+      add({
+        id: "sev:" + sv, n: c[sv], label: () => _v("sev", sv), tip: () => _n("{n} {sev} finding", "{n} {sev} findings", c[sv], { sev: _v("sev", sv) }), cls: "stat-" + sv,
+        svc: (s) => hasSev(s.findings, sv), item: (it) => hasSev(it.findings, sv), mail: (m) => hasSev(m.findings, sv),
+      });
+    }
+    for (const g of GRADE_LIST) {
+      const n = (S.byGrade || {})[g];
+      if (n) add({ id: "grade:" + g, n, grade: g, label: () => _t("grade {g}", { g }), tip: () => _n("{n} service graded {g}", "{n} services graded {g}", n, { g }), svc: (s) => s.grade === g });
+    }
+    return defs;
+  }
+  const tileLabel = (d) => (typeof d.label === "function" ? d.label() : d.raw ? d.label : _t(d.label));
+  const tileTip = (d) => (!d.tip ? "" : typeof d.tip === "function" ? d.tip() : _t(d.tip));
+  // tileMatch: does a card (service / file / mail) pass the active tile?
+  function tileMatch(def, kind, obj) {
+    if (!def) return true;
+    if (kind === "svc") return !!def.svc && def.svc(obj);
+    if (kind === "mail") return !!def.mail && def.mail(obj);
+    if (kind === "file") return !!def.item && (def.fileAll || (obj.items || []).some(def.item));
+    return true;
+  }
+  function summaryStats(defs, active, onTile) {
+    const tiles = [], grades = [];
+    for (const d of defs) {
+      const on = active === d.id;
+      const label = tileLabel(d);
+      const btn = el("button", {
+        type: "button", class: "stat" + (d.grade ? " stat-grade" : "") + (d.cls ? " " + d.cls : "") + (on ? " active" : ""),
+        title: [tileTip(d), d.n ? (on ? _t("Click to clear the filter") : _t("Click to show only these")) : ""].filter(Boolean).join(" · "),
+        disabled: !d.n,
+        dataset: { tile: d.id },
+        attrs: { "aria-pressed": on ? "true" : "false" },
+        on: { click: () => onTile(on ? null : d.id, d.id) },
+      },
+      d.grade ? gradeBadge(d.grade, null, true) : null,
+      el("span", { class: "n", text: d.shown ? d.shown() : fmtNum(d.n) }),
+      d.grade ? el("span", { class: "sr-only", text: label }) : el("span", { class: "l", text: label }));
+      (d.grade ? grades : tiles).push(btn);
+    }
+    return el("div", { class: "summary-wrap" }, el("div", { class: "summary", attrs: { role: "group", "aria-label": _t("Summary filters") } }, tiles),
+      grades.length ? el("div", { class: "summary grades", attrs: { role: "group", "aria-label": _t("Grades") } }, grades) : null);
   }
 
   // servicesOverview: one sortable row per service; activating a row opens
@@ -1296,30 +1412,30 @@
     return dataTable({
       key, cls: "overview", rows: svcs,
       cols: [
-        { h: "Host", get: (s) => s.host || s.target },
-        { h: "Port", type: "num", title: "Port · service", get: (s) => s.port },
-        { h: "Proto", title: "Protocol", get: (s) => protoName(s.protocol) },
-        { h: "TLS", type: "tls", title: "Newest accepted protocol version", get: (s) => s.tlsVersion },
-        { h: "Grade", type: "grade", get: (s) => s.grade },
-        { h: "PQ KEX", type: "q", title: "Post-quantum key exchange", get: (s) => (s.quantum ? s.quantum.keyExchange : null) },
-        { h: "Cert days", type: "num", title: "Days until the earliest certificate expires", get: (s) => s.certDaysLeft },
-        { h: "Worst", type: "sev", title: "Worst finding", get: (s) => worstOf(s.findings) },
-        { h: "Vulns", type: "num", first: "desc", title: "Confirmed vulnerabilities", get: (s) => (s.tls && s.tls.vulnerabilities ? vulnCount(s) : null) },
-        { h: "Changed", type: "num", first: "desc", title: "Certificates / host keys changed since the previous check", get: (s) => (svcCerts(s).some((c) => c.change) ? changedCount(s) : null) },
+        { h: _t("Host"), get: (s) => s.host || s.target },
+        { h: _t("Port"), type: "num", title: _t("Port · service"), get: (s) => s.port },
+        { h: _t("Proto"), title: _t("Protocol"), get: (s) => s.protocol },
+        { h: "TLS", type: "tls", title: _t("Newest accepted protocol version"), get: (s) => s.tlsVersion },
+        { h: _t("Grade"), type: "grade", get: (s) => s.grade },
+        { h: "PQ KEX", type: "q", title: _t("Post-quantum key exchange"), get: (s) => (s.quantum ? s.quantum.keyExchange : null) },
+        { h: _t("Cert days"), type: "num", title: _t("Days until the earliest certificate expires"), get: (s) => s.certDaysLeft },
+        { h: _t("Worst"), type: "sev", title: _t("Worst finding"), get: (s) => worstOf(s.findings) },
+        { h: _t("Vulns"), type: "num", first: "desc", title: _t("Confirmed vulnerabilities"), get: (s) => (s.tls && s.tls.vulnerabilities ? vulnCount(s) : null) },
+        { h: _t("Changed"), type: "num", first: "desc", title: _t("Certificates / host keys changed since the previous check"), get: (s) => (svcCerts(s).some((c) => c.change) ? changedCount(s) : null) },
       ],
       row: (s) => {
         const w = worstOf(s.findings);
         const wf = (s.findings || []).find((f) => f.severity === w);
         const nv = vulnCount(s);
         return el("tr", { class: "clickable", on: { click: () => pick(svcKey(s)) } },
-          td(el("button", { type: "button", class: "row-link", text: s.host || s.target || "?", title: "Show details of " + (s.host || s.target) + ":" + s.port })),
+          td(el("button", { type: "button", class: "row-link", text: s.host || s.target || "?", title: _t("Show details of {what}", { what: (s.host || s.target) + ":" + s.port }) })),
           td([String(s.port), s.service ? el("span", { class: "no", text: " · " + s.service }) : null], "nowrap"),
-          td(PROTO_NAMES[s.protocol] ? protoPill(s.protocol) : (s.protocol || ""), "nowrap" + (PROTO_NAMES[s.protocol] ? "" : " dim")),
+          td(PROTO_NAMES[s.protocol] ? protoPill(s.protocol) : (_v("proto", s.protocol) || ""), "nowrap" + (PROTO_NAMES[s.protocol] ? "" : " dim")),
           td(tlsPill(s.tlsVersion), "nowrap"),
           td(gradeBlock(s.grade, s.gradeIfTrusted, true), "nowrap"),
           td(s.quantum && s.quantum.keyExchange ? qPill(s.quantum.keyExchange) : "", "nowrap"),
           td(daysShort(s.certDaysLeft, expiryState(s.certDaysLeft, s.findings)), "num nowrap", s.certExpiry ? fmtDate(s.certExpiry) : null),
-          td(w ? [sevPill(w), wf && sevRank(w) >= 2 ? el("span", { class: "worst-t", text: " " + wf.title }) : null] : (s.error ? el("span", { class: "error", text: "error" }) : ""), "worst", wf ? wf.title : (s.error || null)),
+          td(w ? [sevPill(w), wf && sevRank(w) >= 2 ? el("span", { class: "worst-t", text: " " + wf.title }) : null] : (s.error ? el("span", { class: "error", text: _t("error") }) : ""), "worst", wf ? wf.title : (s.error || null)),
           td(s.tls && s.tls.vulnerabilities ? el("span", { class: nv ? "vcount bad" : "vcount", text: String(nv) }) : "", "num"),
           td(svcCerts(s).some((c) => c.change) ? el("span", { class: changedCount(s) ? "vcount warn" : "vcount", text: String(changedCount(s)) }) : "", "num"));
       },
@@ -1332,23 +1448,23 @@
     return dataTable({
       key, cls: "overview", rows,
       cols: [
-        { h: "File", get: (x) => x.f.name },
-        { h: "Kind", get: (x) => KIND_LABEL[x.it.kind] || x.it.kind },
-        { h: "Name", get: (x) => certTitle(x.it) },
-        { h: "Key", get: (x) => [x.it.keyAlgorithm, x.it.keyBits ? x.it.keyBits + " bits" : "", x.it.curve].filter(Boolean).join(" ") },
-        { h: "Quantum", type: "q", title: "Key quantum readiness", get: (x) => x.it.keyQuantum },
-        { h: "Expires", type: "date", get: (x) => x.it.notAfter },
-        { h: "Days left", type: "num", get: (x) => x.it.daysLeft },
-        { h: "Worst", type: "sev", title: "Worst finding", get: (x) => worstOf(x.it.findings) },
-        { h: "Cache", title: "Change since the previous check", get: (x) => (x.it.change ? x.it.change.status : null) },
+        { h: _t("File"), get: (x) => x.f.name },
+        { h: _t("Kind"), get: (x) => x.it.kind },
+        { h: _t("Name"), get: (x) => certTitle(x.it) },
+        { h: _t("Key"), get: (x) => [x.it.keyAlgorithm, x.it.keyBits ? _t("{n} bits", { n: x.it.keyBits }) : "", x.it.curve].filter(Boolean).join(" ") },
+        { h: _t("Quantum"), type: "q", title: _t("Key quantum readiness"), get: (x) => x.it.keyQuantum },
+        { h: _t("Expires"), type: "date", get: (x) => x.it.notAfter },
+        { h: _t("Days left"), type: "num", get: (x) => x.it.daysLeft },
+        { h: _t("Worst"), type: "sev", title: _t("Worst finding"), get: (x) => worstOf(x.it.findings) },
+        { h: _t("Cache"), title: _t("Change since the previous check"), get: (x) => (x.it.change ? x.it.change.status : null) },
       ],
       row: (x) => {
         const it = x.it, w = worstOf(it.findings);
         return el("tr", { class: "clickable", on: { click: () => pick("file:" + x.f.name) } },
-          td(el("button", { type: "button", class: "row-link", text: x.f.name + ((x.f.items || []).length > 1 ? " #" + (x.i + 1) : ""), title: "Show details of " + x.f.name })),
-          td(KIND_LABEL[it.kind] || it.kind || "", "nowrap dim"),
+          td(el("button", { type: "button", class: "row-link", text: x.f.name + ((x.f.items || []).length > 1 ? " #" + (x.i + 1) : ""), title: _t("Show details of {what}", { what: x.f.name }) })),
+          td(kindLabel(it.kind) || "", "nowrap dim"),
           td(certTitle(it)),
-          td([it.keyAlgorithm, it.keyBits ? it.keyBits + " bits" : "", it.curve].filter(Boolean).join(" "), "nowrap"),
+          td([it.keyAlgorithm, it.keyBits ? _t("{n} bits", { n: it.keyBits }) : "", it.curve].filter(Boolean).join(" "), "nowrap"),
           td(qPill(it.keyQuantum), "nowrap"),
           td(fmtDate(it.notAfter), "nowrap dim"),
           td(daysShort(it.daysLeft, expiryState(it.daysLeft, it.findings)), "num nowrap"),
@@ -1359,25 +1475,47 @@
   }
 
   // renderResult replaces container's content with the rendered result while
-  // preserving per-container UI state (filter text, which cards are open).
+  // preserving per-container UI state (filter text, tile filter, open cards).
   function renderResult(container, r) {
-    const st = container._state || (container._state = { filter: "", open: new Map() });
+    const st = container._state || (container._state = { filter: "", tile: null, open: new Map() });
+    container._result = r;
     for (const d of container.querySelectorAll("details.svc[data-key]")) st.open.set(d.dataset.key, d.open);
     clear(container);
     if (!r || (!isArr(r.services) && !isArr(r.files) && !isArr(r.mail))) {
-      container.appendChild(el("p", { class: "empty", text: "No results (yet)." }));
+      container.appendChild(el("p", { class: "empty", text: _t("No results (yet).") }));
       return;
     }
-    container.appendChild(summaryStats(r));
+    const defs = tileDefs(r);
+    const tile = defs.find((d) => d.id === st.tile && d.n) || null;
+    if (!tile) st.tile = null;
+    // setTile re-renders with the new tile filter and keeps keyboard focus on
+    // the tile the user acted on.
+    const setTile = (id, focusOn) => {
+      st.tile = id;
+      renderResult(container, r);
+      const b = Array.from(container.querySelectorAll("[data-tile]")).find((x) => x.dataset.tile === focusOn);
+      if (b) b.focus();
+    };
+    container.appendChild(summaryStats(defs, st.tile, setTile));
+    if (tile) {
+      container.appendChild(el("div", { class: "tile-filter", attrs: { role: "status" } },
+        el("span", { class: "no", text: _t("Filtered by:") }),
+        el("button", { type: "button", class: "chip-btn", title: _t("Clear filter"), on: { click: () => setTile(null, tile.id) } },
+          tileLabel(tile), el("span", { class: "x", text: " ×", attrs: { "aria-hidden": "true" } }), el("span", { class: "sr-only", text: " " + _t("Clear filter") }))));
+    }
     const svcs = r.services || [];
     const files = r.files || [];
     const mail = r.mail || [];
+    const pass = new Set();
+    for (const s of svcs) if (tileMatch(tile, "svc", s)) pass.add(svcKey(s));
+    for (const f of files) if (tileMatch(tile, "file", f)) pass.add("file:" + f.name);
+    for (const m of mail) if (tileMatch(tile, "mail", m)) pass.add("mail:" + m.domain);
     const n = svcs.length + files.length + mail.length;
     const list = el("div", { class: "cards" });
     let search = null;
     const applyFilter = () => {
       const q = st.filter.trim().toLowerCase();
-      for (const d of list.querySelectorAll("details.svc")) show(d, !q || (d.dataset.filter || "").includes(q));
+      for (const d of list.querySelectorAll("details.svc")) show(d, pass.has(d.dataset.key) && (!q || (d.dataset.filter || "").includes(q)));
     };
     const pick = (key) => {
       const d = Array.from(list.querySelectorAll("details.svc")).find((x) => x.dataset.key === key);
@@ -1390,54 +1528,59 @@
       if (sm) { sm.tabIndex = -1; sm.focus({ preventScroll: true }); sm.removeAttribute("tabindex"); }
     };
     const cid = container.id || "results";
-    if (svcs.length > 1) {
-      container.appendChild(el("h3", { class: "section-title", text: "Overview" }));
-      container.appendChild(servicesOverview(svcs, cid + ":overview", pick));
+    const vSvcs = svcs.filter((s) => pass.has(svcKey(s)));
+    if (svcs.length > 1 && (vSvcs.length || !tile)) {
+      container.appendChild(el("h3", { class: "section-title", text: _t("Overview") }));
+      container.appendChild(servicesOverview(vSvcs, cid + ":overview", pick));
     }
-    const nItems = files.reduce((a, f) => a + (f.items ? f.items.length : 0), 0);
-    if (nItems > 1) {
-      container.appendChild(el("h3", { class: "section-title", text: "Certificates & keys" }));
-      container.appendChild(filesOverview(files, cid + ":items", pick));
+    const vFiles = tile ? files.map((f) => Object.assign({}, f, { items: (f.items || []).filter((it) => !tile.item || tile.item(it)) })).filter((f) => pass.has("file:" + f.name)) : files;
+    const nItems = vFiles.reduce((a, f) => a + (f.items ? f.items.length : 0), 0);
+    if (nItems > 1 || (tile && nItems)) {
+      container.appendChild(el("h3", { class: "section-title", text: _t("Certificates & keys") }));
+      container.appendChild(filesOverview(vFiles, cid + ":items", pick));
     }
     if (n > 1) {
       search = el("input", {
-        type: "search", value: st.filter, placeholder: "Filter by host, IP, port, service, file name…",
-        attrs: { "aria-label": "Filter results" },
+        type: "search", value: st.filter, placeholder: _t("Filter by host, IP, port, service, file name…"),
+        attrs: { "aria-label": _t("Filter results") },
         on: { input: (e) => { st.filter = e.target.value; applyFilter(); } },
       });
       const setAll = (open) => { for (const d of list.querySelectorAll("details.svc")) if (!d.classList.contains("hidden")) { d.open = open; st.open.set(d.dataset.key, open); } };
       container.appendChild(el("div", { class: "toolbar" }, search,
-        el("button", { type: "button", class: "small-btn", text: "Expand all", on: { click: () => setAll(true) } }),
-        el("button", { type: "button", class: "small-btn", text: "Collapse all", on: { click: () => setAll(false) } })));
+        el("button", { type: "button", class: "small-btn", text: _t("Expand all"), on: { click: () => setAll(true) } }),
+        el("button", { type: "button", class: "small-btn", text: _t("Collapse all"), on: { click: () => setAll(false) } })));
     }
     const defOpen = n <= 3;
     const isOpen = (key) => (st.open.has(key) ? st.open.get(key) : defOpen);
     const sections = [svcs.length, mail.length, files.length].filter(Boolean).length;
+    const head = (txt, count) => { if (sections > 1 && count) list.appendChild(el("h3", { class: "section-title", text: txt })); };
     if (mail.length) {
-      if (sections > 1) list.appendChild(el("h3", { class: "section-title", text: "Mail domains" }));
+      head(_t("Mail domains"), mail.filter((m) => pass.has("mail:" + m.domain)).length);
       for (const m of mail) list.appendChild(mailCard(m, isOpen("mail:" + m.domain)));
     }
     if (svcs.length) {
-      if (sections > 1) list.appendChild(el("h3", { class: "section-title", text: "Services" }));
+      head(_t("Services"), vSvcs.length);
       for (const s of svcs) list.appendChild(serviceCard(s, isOpen(svcKey(s))));
     }
     if (files.length) {
-      if (sections > 1) list.appendChild(el("h3", { class: "section-title", text: "Files" }));
+      head(_t("Files"), files.filter((f) => pass.has("file:" + f.name)).length);
       for (const f of files) list.appendChild(fileCard(f, isOpen("file:" + f.name)));
     }
+    if (tile && !pass.size) list.appendChild(el("p", { class: "empty", text: _t("Nothing matches this filter.") }));
     container.appendChild(list);
-    if (st.filter) applyFilter();
+    applyFilter();
   }
 
-  const FORMATS = [["json", "JSON"], ["html", "HTML"], ["pdf", "PDF"], ["csv", "CSV"], ["md", "Markdown"], ["txt", "Text"]];
+  const FORMATS = [["json", "JSON"], ["html", "HTML"], ["pdf", "PDF"], ["csv", "CSV"], ["md", "Markdown"], ["txt", N_("Text")]];
   function renderDownloads(container, id) {
+    container._dlId = id;
     clear(container);
     if (!id) { show(container, false); return; }
-    container.appendChild(el("span", { text: "Download:" }));
+    container.appendChild(el("span", { text: _t("Download:") }));
     for (const [f, label] of FORMATS) {
       container.appendChild(el("a", {
-        href: "api/download?id=" + encodeURIComponent(id) + "&format=" + f,
-        text: label, title: "Download the report as " + label, attrs: { download: "" },
+        href: "api/download?id=" + encodeURIComponent(id) + "&format=" + f + "&lang=" + encodeURIComponent(LANG),
+        text: _t(label), title: _t("Download the report as {fmt}", { fmt: _t(label) }), attrs: { download: "" },
       }));
     }
     show(container, true);
@@ -1453,39 +1596,55 @@
     this.lastSig = "";
   }
   JobView.prototype.stop = function () { if (this.timer) clearTimeout(this.timer); this.timer = null; };
-  JobView.prototype.error = function (msg) {
+  // error(id, params): translated message (re-translated on language change);
+  // a server-provided error string is passed via the "{err}" id.
+  JobView.prototype.error = function (id, params) {
     const e = this.o.error;
     if (!e) return;
-    e.textContent = msg || "";
-    show(e, !!msg);
+    say(e, id || null, params);
+    show(e, !!id);
   };
   JobView.prototype.start = function (id) {
     this.stop();
     this.id = id;
     this.lastSig = "";
-    this.error("");
+    this.error(null);
     renderDownloads(this.o.downloads, null);
     if (this.o.results) this.o.results._state = null;
     this.poll();
   };
   JobView.prototype.poll = async function () {
+    this.timer = null;
     const id = this.id;
     let job;
+    this.busy = true;
+    const reqLang = LANG;
     try {
-      job = await api("api/jobs/" + encodeURIComponent(id));
+      job = await api("api/jobs/" + encodeURIComponent(id) + "?lang=" + encodeURIComponent(reqLang));
     } catch (e) {
+      this.busy = false;
       if (id !== this.id) return;
-      this.error("Could not fetch job " + id + ": " + e.message);
+      this.error("Could not fetch job {id}: {err}", { id, err: e.message });
       if (this.o.onEnd) this.o.onEnd(null);
       return;
     }
+    this.busy = false;
     if (id !== this.id) return;
+    job._lang = reqLang;
     this.update(job);
+    if (job.status !== "running" && reqLang !== LANG) { this.lastSig = ""; this.poll(); return; } // language changed mid-request
     if (job.status === "running") {
       this.timer = setTimeout(() => this.poll(), 700);
     } else if (this.o.onEnd) {
       this.o.onEnd(job);
     }
+  };
+  // refresh re-fetches the current job (e.g. after a language switch: the
+  // server translates finding titles per request) and re-renders it.
+  JobView.prototype.refresh = function () {
+    if (!this.id) return;
+    this.lastSig = "";
+    if (!this.timer && !this.busy) this.poll();
   };
   JobView.prototype.update = function (job) {
     const o = this.o;
@@ -1497,8 +1656,8 @@
       const fill = o.progress.querySelector(".progress-fill");
       fill.style.width = pct + "%";
       o.progress.querySelector(".progress-bar").setAttribute("aria-valuenow", String(pct));
-      o.progress.querySelector(".progress-text").textContent =
-        (running ? "Scanning… " : job.status + " · ") + done + " / " + (total || "?") + " services" + (total ? " (" + pct + "%)" : "");
+      say(o.progress.querySelector(".progress-text"), () =>
+        (running ? _t("Scanning…") + " " : _v("job", job.status) + " · ") + _t("{done} / {total} services", { done: fmtNum(done), total: total ? fmtNum(total) : "?" }) + (total ? " (" + pct + "%)" : ""));
       const log = o.progress.querySelector(".progress-log");
       const lines = job.log || [];
       if (log.childNodes.length !== lines.length) {
@@ -1508,10 +1667,11 @@
         if (atBottom) log.scrollTop = log.scrollHeight;
       }
     }
-    if (job.error) this.error(job.error);
+    if (job.error) this.error("{err}", { err: job.error });
     else if (job.status === "cancelled") this.error("Scan cancelled — showing the results collected so far.");
+    this.lastJob = job;
     const r = job.result;
-    const sig = job.status + "|" + (r ? ((r.services || []).length + "/" + (r.files || []).length + "/" + (r.mail || []).length + "/" + (r.stats ? 1 : 0)) : "none");
+    const sig = (job._lang || "") + "|" + job.status + "|" + (r ? ((r.services || []).length + "/" + (r.files || []).length + "/" + (r.mail || []).length + "/" + (r.stats ? 1 : 0)) : "none");
     if (sig !== this.lastSig) {
       this.lastSig = sig;
       if (r) renderResult(o.results, r);
@@ -1546,18 +1706,118 @@
   });
 
   // ------------------------------------------------------------------ theme
+  // "system" (no data-theme attribute) follows prefers-color-scheme; every
+  // other value selects a :root[data-theme="…"] block in style.css.
+  const THEMES = [["system", N_("System")], ["light", N_("Light")], ["dark", N_("Dark")], ["spring", N_("Spring")], ["autumn", N_("Autumn")],
+    ["sky", N_("Sky")], ["desert", N_("Desert")], ["green", N_("Green console")], ["amber", N_("Amber console")], ["contrast", N_("High contrast")]];
+  let THEME = "system";
   function applyTheme(t) {
-    if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
-    else document.documentElement.removeAttribute("data-theme");
+    if (!THEMES.some((x) => x[0] === t)) t = "system";
+    THEME = t;
+    if (t === "system") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", t);
+    $("theme-select").value = t;
+    return t;
   }
-  applyTheme(load("theme"));
-  $("theme-btn").addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme") ||
-      (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
-    const next = cur === "light" ? "dark" : "light";
-    applyTheme(next);
-    store("theme", next);
-  });
+  function fillSelect(sel, opts) {
+    const cur = sel.value;
+    clear(sel);
+    for (const [v, label] of opts) sel.appendChild(el("option", { value: v, text: label }));
+    if (cur) sel.value = cur;
+  }
+  $("theme-select").addEventListener("change", (e) => store("theme", applyTheme(e.target.value)));
+
+  // --------------------------------------------------------- static strings
+  // The static markup in index.html is English. collectStatic records every
+  // text node and translatable attribute once (keyed by its English text);
+  // applyStatic re-translates them for the current language. Subtrees marked
+  // data-i18n-skip (dynamic result areas, user data) are left alone.
+  const STATIC = [];
+  const ATTRS = ["title", "placeholder", "aria-label"];
+  function collectStatic(root) {
+    const walk = (n) => {
+      if (n.nodeType === 3) {
+        const raw = n.nodeValue, id = raw.replace(/\s+/g, " ").trim();
+        if (/[A-Za-z]{2}/.test(id)) STATIC.push({ node: n, id, lead: /^\s/.test(raw) ? " " : "", trail: /\s$/.test(raw) ? " " : "" });
+        return;
+      }
+      if (n.nodeType !== 1) return;
+      if (n.hasAttribute("data-i18n-skip") || /^(SCRIPT|STYLE|CODE|PRE)$/.test(n.tagName)) return;
+      const skipA = (n.getAttribute("data-i18n-skip-attrs") || "").split(/\s+/);
+      for (const a of ATTRS) {
+        if (skipA.includes(a)) continue;
+        const v = n.getAttribute(a);
+        if (v && /[A-Za-z]{2}/.test(v)) STATIC.push({ el: n, attr: a, id: v.replace(/\s+/g, " ").trim() });
+      }
+      for (const c of Array.from(n.childNodes)) walk(c);
+    };
+    walk(root);
+  }
+  function applyStatic() {
+    for (const r of STATIC) {
+      if (r.node) r.node.nodeValue = r.lead + _t(r.id) + r.trail;
+      else r.el.setAttribute(r.attr, _t(r.id));
+    }
+  }
+
+  // ------------------------------------------------------------- reference
+  // The Reference tab is built from the catalog's "ref.*" entries: trusted,
+  // static markup restricted to the tags / attributes below (parsed with
+  // DOMParser into an inert document and copied node by node).
+  const SAFE_TAGS = new Set(["H2", "H3", "H4", "P", "UL", "OL", "LI", "TABLE", "TBODY", "TR", "TD", "CODE", "STRONG", "EM", "SPAN", "A", "BR"]);
+  function richNodes(html) {
+    const doc = new DOMParser().parseFromString("<body>" + html + "</body>", "text/html");
+    const copy = (src, dst) => {
+      for (const c of Array.from(src.childNodes)) {
+        if (c.nodeType === 3) { dst.appendChild(document.createTextNode(c.nodeValue)); continue; }
+        if (c.nodeType !== 1) continue;
+        if (!SAFE_TAGS.has(c.tagName)) { copy(c, dst); continue; }
+        const n = document.createElement(c.tagName.toLowerCase());
+        const cls = c.getAttribute("class");
+        if (cls) n.className = cls;
+        if (c.tagName === "A") {
+          const href = c.getAttribute("href") || "";
+          if (/^https:\/\//.test(href)) { n.href = href; n.target = "_blank"; n.rel = "noopener noreferrer"; }
+        }
+        copy(c, n);
+        dst.appendChild(n);
+      }
+    };
+    const frag = document.createDocumentFragment();
+    copy(doc.body, frag);
+    return frag;
+  }
+  const REF_SECTIONS = ["ref.grades", "ref.vulns", "ref.rdpikedns", "ref.cache", "ref.severities", "ref.quantum", "ref.protocols", "ref.appearance"];
+  function renderReference() {
+    const g = $("ref-grid");
+    clear(g);
+    for (const k of REF_SECTIONS) g.appendChild(el("section", { class: "panel" }, richNodes(_t(k))));
+  }
+
+  // -------------------------------------------------------------- language
+  function pickLang() {
+    const saved = load("lang");
+    if (saved && CATALOGS[saved]) return saved;
+    const nav = (navigator.languages && navigator.languages[0]) || navigator.language || "en";
+    const base = String(nav).toLowerCase().split("-")[0];
+    return CATALOGS[base] ? base : "en";
+  }
+  const relang = []; // callbacks that re-render dynamic parts on a language change
+  function setLang(code, initial) {
+    LANG = CATALOGS[code] ? code : "en";
+    document.documentElement.lang = LANG;
+    $("lang-select").value = LANG;
+    applyStatic();
+    fillSelect($("theme-select"), THEMES.map(([v, l]) => [v, _t(l)]));
+    $("theme-select").value = THEME;
+    renderReference();
+    if (!initial) { sayAll(); for (const f of relang) f(); }
+  }
+  fillSelect($("lang-select"), Object.keys(CATALOGS).map((k) => [k, CATALOGS[k].name || k]));
+  $("lang-select").addEventListener("change", (e) => { store("lang", e.target.value); setLang(e.target.value); });
+  collectStatic(document.body);
+  applyTheme(load("theme") || "system");
+  setLang(pickLang(), true);
 
   // ---------------------------------------------------------------- version
   api("api/version").then((v) => { if (v && v.version) $("version").textContent = v.version; }).catch(() => {});
@@ -1584,9 +1844,9 @@
   function readExpiry(wId, cId) {
     const wv = $(wId).value.trim(), cv = $(cId).value.trim();
     const warn = wv === "" ? 30 : Number(wv), crit = cv === "" ? 7 : Number(cv);
-    if (!Number.isInteger(warn) || warn < 0 || warn > 3650) return { err: "The expiry warning limit must be a whole number of days between 0 and 3650.", field: wId };
-    if (!Number.isInteger(crit) || crit < 0 || crit > 3650) return { err: "The critical expiry limit must be a whole number of days between 0 and 3650.", field: cId };
-    if (crit > warn) return { err: "The critical limit (" + crit + " days) must not be larger than the warning limit (" + warn + " days).", field: cId };
+    if (!Number.isInteger(warn) || warn < 0 || warn > 3650) return { err: _t("The expiry warning limit must be a whole number of days between 0 and 3650."), field: wId };
+    if (!Number.isInteger(crit) || crit < 0 || crit > 3650) return { err: _t("The critical expiry limit must be a whole number of days between 0 and 3650."), field: cId };
+    if (crit > warn) return { err: _t("The critical limit ({crit} days) must not be larger than the warning limit ({warn} days).", { crit, warn }), field: cId };
     return { warn, crit };
   }
   // wireExpiry keeps the inline message and native validity in sync.
@@ -1616,18 +1876,18 @@
     onEnd: (job) => {
       scanBtn.disabled = false;
       show(cancelBtn, false);
-      scanStatus.textContent = job ? "Scan " + job.status + "." : "";
+      say(scanStatus, job ? () => _t("Scan {status}.", { status: _v("job", job.status) }) : null);
     },
   });
   $("scan-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     for (const f of FIELDS) saveField(f);
     const targets = $("targets").value.trim();
-    if (!targets) { scanStatus.textContent = "Enter at least one target."; return; }
+    if (!targets) { say(scanStatus, "Enter at least one target."); return; }
     const exp = checkScanExpiry();
-    if (exp.err) { scanStatus.textContent = exp.err; $(exp.field).focus(); return; }
+    if (exp.err) { say(scanStatus, () => checkScanExpiry().err || ""); $(exp.field).focus(); return; }
     const disable = CHECKS.filter((c) => !$("check-" + c).checked);
-    if (disable.length === CHECKS.length) { scanStatus.textContent = "Enable at least one check."; $("check-tls").focus(); return; }
+    if (disable.length === CHECKS.length) { say(scanStatus, "Enable at least one check."); $("check-tls").focus(); return; }
     const conc = parseInt($("concurrency").value, 10);
     const body = {
       targets,
@@ -1643,14 +1903,15 @@
       safe: $("safe").checked,
       noCache: $("no-cache").checked,
       disable,
+      lang: LANG,
     };
     scanBtn.disabled = true;
-    scanStatus.textContent = "Starting…";
-    scanJob.error("");
+    say(scanStatus, "Starting…");
+    scanJob.error(null);
     try {
       const res = await api("api/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      if (!res || !res.id) throw new Error("server returned no job id");
-      scanStatus.textContent = "Job " + res.id + " running.";
+      if (!res || !res.id) throw new Error(_t("server returned no job id"));
+      say(scanStatus, "Job {id} running.", { id: res.id });
       show(cancelBtn, true);
       cancelBtn.disabled = false;
       const log = $("scan-progress").querySelector(".progress-log");
@@ -1659,18 +1920,18 @@
       scanJob.start(res.id);
     } catch (err) {
       scanBtn.disabled = false;
-      scanStatus.textContent = "";
-      scanJob.error("Could not start scan: " + err.message);
+      say(scanStatus, null);
+      scanJob.error("Could not start scan: {err}", { err: err.message });
     }
   });
   cancelBtn.addEventListener("click", async () => {
     if (!scanJob.id) return;
     cancelBtn.disabled = true;
-    scanStatus.textContent = "Cancelling…";
+    say(scanStatus, "Cancelling…");
     try {
       await api("api/jobs/" + encodeURIComponent(scanJob.id) + "/cancel", { method: "POST" });
     } catch (err) {
-      scanJob.error("Cancel failed: " + err.message);
+      scanJob.error("Cancel failed: {err}", { err: err.message });
       cancelBtn.disabled = false;
     }
   });
@@ -1685,7 +1946,7 @@
       fileList.appendChild(el("li", null,
         el("span", { class: "fname", text: f.name, title: f.name }),
         el("span", { class: "fsize" }, fmtSize(f.size), " ",
-          el("button", { type: "button", class: "link-btn", text: "remove", attrs: { "aria-label": "Remove " + f.name },
+          el("button", { type: "button", class: "link-btn", text: _t("remove"), attrs: { "aria-label": _t("Remove {name}", { name: f.name }) },
             on: { click: () => { pickedFiles.splice(i, 1); renderFileList(); } } }))));
     }
     show(fileClear, pickedFiles.length > 0);
@@ -1715,23 +1976,25 @@
   $("view-files").addEventListener("drop", (e) => { if (e.target !== dz && !dz.contains(e.target) && e.target.id !== "pem") { e.preventDefault(); if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files); } });
   fileClear.addEventListener("click", () => { pickedFiles = []; renderFileList(); });
 
+  let filesJobId = null;
   const filesBtn = $("files-btn"), filesStatus = $("files-status"), filesErr = $("files-error");
   $("files-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const pem = $("pem").value;
-    if (!pickedFiles.length && !pem.trim()) { filesStatus.textContent = "Add at least one file or paste some text."; return; }
+    if (!pickedFiles.length && !pem.trim()) { say(filesStatus, "Add at least one file or paste some text."); return; }
     const exp = checkFilesExpiry();
-    if (exp.err) { filesStatus.textContent = exp.err; $(exp.field).focus(); return; }
+    if (exp.err) { say(filesStatus, () => checkFilesExpiry().err || ""); $(exp.field).focus(); return; }
     saveField("files-expiry-warn"); saveField("files-expiry-crit"); saveField("files-no-cache");
     const fd = new FormData();
     fd.append("expiryWarnDays", String(exp.warn));
     fd.append("expiryCritDays", String(exp.crit));
     if ($("files-no-cache").checked) fd.append("noCache", "true");
+    fd.append("lang", LANG);
     for (const f of pickedFiles) fd.append("files", f, f.name);
     if (pem.trim()) fd.append("pem", pem);
     filesBtn.disabled = true;
-    filesStatus.textContent = "Analysing…";
-    filesErr.textContent = ""; show(filesErr, false);
+    say(filesStatus, "Analysing…");
+    say(filesErr, null); show(filesErr, false);
     try {
       const res = await api("api/files", { method: "POST", body: fd });
       const r = (res && res.result) || null;
@@ -1739,11 +2002,12 @@
       container._state = null;
       renderResult(container, r);
       renderDownloads($("files-downloads"), res && res.id);
+      filesJobId = (res && res.id) || null;
       const n = r && r.files ? r.files.reduce((a, f) => a + (f.items ? f.items.length : 0), 0) : 0;
-      filesStatus.textContent = "Done: " + n + " item" + (n === 1 ? "" : "s") + " found.";
+      say(filesStatus, () => _n("Done: {n} item found.", "Done: {n} items found.", n));
     } catch (err) {
-      filesStatus.textContent = "";
-      filesErr.textContent = "Analysis failed: " + err.message;
+      say(filesStatus, null);
+      say(filesErr, "Analysis failed: {err}", { err: err.message });
       show(filesErr, true);
     } finally {
       filesBtn.disabled = false;
@@ -1752,7 +2016,7 @@
 
   // ---------------------------------------------------------------- history
   const histList = $("history-list");
-  let histActive = null;
+  let histActive = null, histItems = null;
   const histJob = new JobView({
     progress: null, results: $("history-results"), downloads: $("history-downloads"), error: $("history-error"),
     onEnd: () => { },
@@ -1763,37 +2027,41 @@
       items = await api("api/history");
     } catch (err) {
       clear(histList);
-      histList.appendChild(el("p", { class: "error", text: "Could not load history: " + err.message }));
+      histList.appendChild(el("p", { class: "error", text: _t("Could not load history: {err}", { err: err.message }) }));
       return;
     }
+    histItems = items;
+    renderHistory(items);
+  }
+  function renderHistory(items) {
     clear(histList);
     if (!Array.isArray(items) || !items.length) {
-      histList.appendChild(el("p", { class: "empty", text: "No scans or file checks yet." }));
+      histList.appendChild(el("p", { class: "empty", text: _t("No scans or file checks yet.") }));
       return;
     }
     histList.appendChild(dataTable({
       key: "history", cls: "hist-tbl", rows: items,
       cols: [
-        { h: "When", type: "date", get: (h) => h.at },
+        { h: _t("When"), type: "date", get: (h) => h.at },
         { h: "ID", get: (h) => h.id },
-        { h: "Kind", get: (h) => (h.kind === "files" ? "files" : "scan") },
-        { h: "Status", get: (h) => h.status },
-        { h: "Summary", get: (h) => h.summary },
+        { h: _t("Kind"), get: (h) => (h.kind === "files" ? "files" : "scan") },
+        { h: _t("Status"), get: (h) => h.status },
+        { h: _t("Summary"), get: (h) => h.summary },
       ],
       row: (h) => el("tr", { class: "clickable" + (h.id === histActive ? " active" : ""), dataset: { id: h.id }, on: { click: () => openHistory(h) } },
         td(fmtLocal(h.at), "nowrap dim"),
-        td(el("button", { type: "button", class: "row-link mono", text: h.id, title: "Show result of " + h.id }), "nowrap"),
-        td(el("span", { class: "badge b-kind", text: h.kind === "files" ? "files" : "scan" })),
-        td(h.status ? el("span", { class: "st st-" + h.status, text: h.status }) : ""),
+        td(el("button", { type: "button", class: "row-link mono", text: h.id, title: _t("Show result of {id}", { id: h.id }) }), "nowrap"),
+        td(el("span", { class: "badge b-kind", text: _v("kind", h.kind === "files" ? "files" : "scan") })),
+        td(h.status ? el("span", { class: "st st-" + h.status, text: _v("job", h.status) }) : ""),
         td(h.summary || "", "dim")),
     }));
   }
   function openHistory(h) {
     histActive = h.id;
     for (const tr of histList.querySelectorAll("tr[data-id]")) tr.classList.toggle("active", tr.dataset.id === h.id);
-    $("history-title").textContent = (h.kind === "files" ? "File check " : "Scan ") + h.id;
+    say($("history-title"), h.kind === "files" ? "File check {id}" : "Scan {id}", { id: h.id });
     clear($("history-results"));
-    $("history-results").appendChild(el("p", { class: "empty", text: "Loading…" }));
+    $("history-results").appendChild(el("p", { class: "empty", text: _t("Loading…") }));
     histJob.start(h.id);
     if (window.matchMedia && window.matchMedia("(max-width: 900px)").matches) $("history-results").scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -1815,7 +2083,7 @@
     } catch (e) {
       cacheState.data = null;
       renderCache();
-      cacheMsg("Could not load the certificate cache: " + e.message, true);
+      cacheMsg(_t("Could not load the certificate cache: {err}", { err: e.message }), true);
       return;
     }
     cacheState.data = d || {};
@@ -1826,11 +2094,11 @@
       const r = await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
       cacheMsg(typeof okText === "function" ? okText(r || {}) : okText);
     } catch (e) {
-      cacheMsg("Failed: " + e.message, true);
+      cacheMsg(_t("Failed: {err}", { err: e.message }), true);
     }
     await loadCache();
   }
-  const droppedText = (r) => (typeof r.dropped === "number" ? r.dropped + " entr" + (r.dropped === 1 ? "y" : "ies") + " dropped." : "Done.");
+  const droppedText = (r) => (typeof r.dropped === "number" ? _n("{n} entry dropped.", "{n} entries dropped.", r.dropped) : _t("Done."));
   const cnOf = (subj) => { const m = /(?:^|,\s*)CN=([^,]+)/i.exec(subj || ""); return m ? m[1] : (subj || ""); };
   function daysUntil(t) {
     const x = Date.parse(t || "");
@@ -1838,30 +2106,30 @@
   }
   function cacheDetail(e) {
     const kv = kvList();
-    kv.add("Cache key", e.key, "mono");
-    kv.add("Subject", e.subject);
-    kv.add("Issuer", e.issuer);
+    kv.add(_t("Cache key"), e.key, "mono");
+    kv.add(_t("Subject"), e.subject);
+    kv.add(_t("Issuer"), e.issuer);
     kv.add("SANs", listOrCollapsible(e.sans, 12));
-    kv.add("SSH principals", isArr(e.sshPrincipals) ? chips(e.sshPrincipals) : null);
-    kv.add("Serial", e.serial, "mono");
-    kv.add("Validity", e.notBefore || e.notAfter ? (fmtDate(e.notBefore) || "?") + " → " + (fmtDate(e.notAfter) || "?") : null);
-    kv.add("Signature", e.signatureAlgorithm);
-    kv.add("SHA-256", fpRow(e.fingerprintSha256, "SHA-256 fingerprint"));
-    kv.add("SPKI SHA-256", fpRow(e.spkiSha256, "SPKI SHA-256 pin"));
-    kv.add("Chain", isArr(e.chain) ? el("ol", { class: "plain" }, e.chain.map((x) => el("li", { text: x }))) : null);
+    kv.add(_t("SSH principals"), isArr(e.sshPrincipals) ? chips(e.sshPrincipals) : null);
+    kv.add(_t("Serial"), e.serial, "mono");
+    kv.add(_t("Validity"), e.notBefore || e.notAfter ? (fmtDate(e.notBefore) || "?") + " → " + (fmtDate(e.notAfter) || "?") : null);
+    kv.add(_t("Signature"), e.signatureAlgorithm);
+    kv.add("SHA-256", fpRow(e.fingerprintSha256, _t("SHA-256 fingerprint")));
+    kv.add("SPKI SHA-256", fpRow(e.spkiSha256, _t("SPKI SHA-256 pin")));
+    kv.add(_t("Chain"), isArr(e.chain) ? el("ol", { class: "plain" }, e.chain.map((x) => el("li", { text: x }))) : null);
     const out = [kv];
     if (isArr(e.history)) {
-      out.push(el("h4", { class: "mini-h", text: "Previous versions (" + e.history.length + ")" }));
+      out.push(el("h4", { class: "mini-h", text: _t("Previous versions ({n})", { n: e.history.length }) }));
       out.push(dataTable({
         key: "cache:hist:" + e.key, rows: e.history,
         cols: [
-          { h: "Replaced", type: "date", get: (h) => h.replacedAt },
-          { h: "Fingerprint", get: (h) => h.fingerprintSha256 },
-          { h: "Subject", get: (h) => h.subject },
-          { h: "Issuer", get: (h) => h.issuer },
-          { h: "Expired", type: "date", title: "notAfter of the old certificate", get: (h) => h.notAfter },
-          { h: "First seen", type: "date", get: (h) => h.firstSeen },
-          { h: "Changes", get: (h) => (h.changes || []).join("; ") },
+          { h: _t("Replaced"), type: "date", get: (h) => h.replacedAt },
+          { h: _t("Fingerprint"), get: (h) => h.fingerprintSha256 },
+          { h: _t("Subject"), get: (h) => h.subject },
+          { h: _t("Issuer"), get: (h) => h.issuer },
+          { h: _t("Expired"), type: "date", title: _t("notAfter of the old certificate"), get: (h) => h.notAfter },
+          { h: _t("First seen"), type: "date", get: (h) => h.firstSeen },
+          { h: _t("Changes"), get: (h) => (h.changes || []).join("; ") },
         ],
         row: (h) => el("tr", null,
           td(fmtDate(h.replacedAt), "nowrap"),
@@ -1884,38 +2152,38 @@
     const box = $("cache-entries");
     clear(box);
     const d = cacheState.data;
-    if (!d) { box.appendChild(el("p", { class: "empty", text: "Cache not loaded." })); return; }
+    if (!d) { box.appendChild(el("p", { class: "empty", text: _t("Cache not loaded.") })); return; }
     const all = d.entries || [];
     const q = cacheState.filter.trim().toLowerCase();
     const list = all.filter((e) => cacheMatches(e, q));
-    $("cache-count").textContent = q ? list.length + " of " + all.length + " entries" : all.length + " entr" + (all.length === 1 ? "y" : "ies");
+    $("cache-count").textContent = q ? _t("{n} of {total} entries", { n: fmtNum(list.length), total: fmtNum(all.length) }) : _n("{n} entry", "{n} entries", all.length);
     if (!list.length) {
-      box.appendChild(el("p", { class: "empty", text: all.length ? "No entries match the filter." : "The cache is empty." }));
+      box.appendChild(el("p", { class: "empty", text: all.length ? _t("No entries match the filter.") : _t("The cache is empty.") }));
       return;
     }
     const N = 12;
     box.appendChild(dataTable({
       key: "cache", cls: "cache-tbl", rows: list,
       cols: [
-        { h: "", title: "Details" },
-        { h: "Key", get: (e) => e.key },
-        { h: "Location", get: (e) => e.location },
-        { h: "Kind", get: (e) => e.kind },
-        { h: "Subject / CN", get: (e) => cnOf(e.subject) },
-        { h: "Issuer", get: (e) => cnOf(e.issuer) },
-        { h: "Key alg", get: (e) => [e.keyAlgorithm, e.keyBits ? e.keyBits + " bits" : ""].filter(Boolean).join(" ") },
-        { h: "Expires", type: "date", get: (e) => e.notAfter },
-        { h: "First seen", type: "date", get: (e) => e.firstSeen },
-        { h: "Last seen", type: "date", get: (e) => e.lastSeen },
-        { h: "History", type: "num", first: "desc", title: "Previous versions recorded", get: (e) => (e.history || []).length },
-        { h: "Actions" },
+        { h: "", title: _t("Details") },
+        { h: _t("Key"), get: (e) => e.key },
+        { h: _t("Location"), get: (e) => e.location },
+        { h: _t("Kind"), get: (e) => e.kind },
+        { h: _t("Subject / CN"), get: (e) => cnOf(e.subject) },
+        { h: _t("Issuer"), get: (e) => cnOf(e.issuer) },
+        { h: _t("Key alg"), get: (e) => [e.keyAlgorithm, e.keyBits ? _t("{n} bits", { n: e.keyBits }) : ""].filter(Boolean).join(" ") },
+        { h: _t("Expires"), type: "date", get: (e) => e.notAfter },
+        { h: _t("First seen"), type: "date", get: (e) => e.firstSeen },
+        { h: _t("Last seen"), type: "date", get: (e) => e.lastSeen },
+        { h: _t("History"), type: "num", first: "desc", title: _t("Previous versions recorded"), get: (e) => (e.history || []).length },
+        { h: _t("Actions") },
       ],
       row: (e) => {
         const open = cacheState.expanded.has(e.key);
         const det = el("tr", { class: "detail-row" + (open ? "" : " hidden") }, el("td", { attrs: { colspan: N } }, open ? cacheDetail(e) : null));
         const tog = el("button", {
-          type: "button", class: "exp-btn", text: open ? "▾" : "▸", title: "Show details and history",
-          attrs: { "aria-expanded": String(open), "aria-label": "Details of " + e.key },
+          type: "button", class: "exp-btn", text: open ? "▾" : "▸", title: _t("Show details and history"),
+          attrs: { "aria-expanded": String(open), "aria-label": _t("Details of {key}", { key: e.key }) },
           on: {
             click: () => {
               const o = !cacheState.expanded.has(e.key);
@@ -1935,20 +2203,20 @@
           td(tog),
           td(e.key || "", "mono"),
           td(e.location || "", "mono nowrap"),
-          td(e.kind || "", "nowrap dim"),
+          td(kindLabel(e.kind) || "", "nowrap dim"),
           td(cnOf(e.subject), null, e.subject || null),
           td(cnOf(e.issuer), "dim", e.issuer || null),
-          td([e.keyAlgorithm, e.keyBits ? e.keyBits + " bits" : ""].filter(Boolean).join(" "), "nowrap"),
-          td(e.notAfter ? [fmtDate(e.notAfter).replace(/ \d\d:\d\d UTC$/, ""), " ", daysShort(dl, dl === null ? "ok" : dl < 0 ? "bad" : dl < 30 ? "warn" : "ok")] : "", "nowrap"),
+          td([e.keyAlgorithm, e.keyBits ? _t("{n} bits", { n: e.keyBits }) : ""].filter(Boolean).join(" "), "nowrap"),
+          td(e.notAfter ? [fmtDate(e.notAfter, true), " ", daysShort(dl, dl === null ? "ok" : dl < 0 ? "bad" : dl < 30 ? "warn" : "ok")] : "", "nowrap"),
           td(fmtDate(e.firstSeen), "nowrap dim"),
           td(fmtDate(e.lastSeen), "nowrap dim"),
           td(hist ? el("span", { class: "vcount warn", text: String(hist) }) : "0", "num"),
           td(el("span", { class: "row-actions" },
-            el("button", { type: "button", class: "small-btn", text: "Drop", title: "Remove this entry from the cache (it is re-recorded at the next check)",
-              on: { click: () => cachePost("api/cache/drop", { pattern: e.key }, (r) => "Dropped " + e.key + " (" + droppedText(r) + ")") } }),
-            el("button", { type: "button", class: "small-btn", text: "Exclude", title: "Never record this key again (also drops it)",
-              on: { click: () => cachePost("api/cache/exclude", { pattern: e.key }, (r) => "Excluded " + e.key + (typeof r.dropped === "number" ? "; " + droppedText(r) : "")) } }),
-            e.hasPem ? el("a", { class: "small-btn", href: "api/cache/pem?key=" + encodeURIComponent(e.key), text: "PEM", title: "Download the cached certificate as PEM", attrs: { download: "" } }) : null), "nowrap"));
+            el("button", { type: "button", class: "small-btn", text: _t("Drop"), title: _t("Remove this entry from the cache (it is re-recorded at the next check)"),
+              on: { click: () => cachePost("api/cache/drop", { pattern: e.key }, (r) => _t("Dropped {key}", { key: e.key }) + " (" + droppedText(r) + ")") } }),
+            el("button", { type: "button", class: "small-btn", text: _t("Exclude"), title: _t("Never record this key again (also drops it)"),
+              on: { click: () => cachePost("api/cache/exclude", { pattern: e.key }, (r) => _t("Excluded {key}", { key: e.key }) + (typeof r.dropped === "number" ? "; " + droppedText(r) : "")) } }),
+            e.hasPem ? el("a", { class: "small-btn", href: "api/cache/pem?key=" + encodeURIComponent(e.key), text: "PEM", title: _t("Download the cached certificate as PEM"), attrs: { download: "" } }) : null), "nowrap"));
         const frag = document.createDocumentFragment();
         frag.appendChild(tr);
         frag.appendChild(det);
@@ -1961,18 +2229,18 @@
     const info = $("cache-info");
     clear(info);
     const enabled = !!(d && d.enabled);
-    if (!d) info.appendChild(el("p", { class: "empty", text: "Cache status unknown." }));
-    else if (!enabled) info.appendChild(el("p", { class: "scan-error", text: "The certificate cache is disabled (the server was started with --no-cache). Changes between checks are not tracked." }));
-    else info.appendChild(el("dl", { class: "kv" }, el("dt", { text: "Cache file" }), el("dd", { class: "mono" }, el("code", { text: d.path || "(in memory)" }))));
+    if (!d) info.appendChild(el("p", { class: "empty", text: _t("Cache status unknown.") }));
+    else if (!enabled) info.appendChild(el("p", { class: "scan-error", text: _t("The certificate cache is disabled (the server was started with --no-cache). Changes between checks are not tracked.") }));
+    else info.appendChild(el("dl", { class: "kv" }, el("dt", { text: _t("Cache file") }), el("dd", { class: "mono" }, el("code", { text: d.path || _t("(in memory)") }))));
     for (const id of ["cache-exclude-input", "cache-exclude-btn", "cache-drop-input", "cache-drop-btn", "cache-clear-btn", "cache-filter"]) $(id).disabled = !enabled;
     const ex = $("cache-excludes");
     clear(ex);
     const pats = (d && d.excludes) || [];
-    if (!pats.length) ex.appendChild(el("li", { class: "empty", text: "No exclusions." }));
+    if (!pats.length) ex.appendChild(el("li", { class: "empty", text: _t("No exclusions.") }));
     for (const pat of pats) {
       ex.appendChild(el("li", null, el("code", { text: pat }),
-        el("button", { type: "button", class: "small-btn", text: "Remove", attrs: { "aria-label": "Remove exclusion " + pat },
-          on: { click: () => cachePost("api/cache/unexclude", { pattern: pat }, "Removed exclusion " + pat + ".") } })));
+        el("button", { type: "button", class: "small-btn", text: _t("Remove"), attrs: { "aria-label": _t("Remove exclusion {p}", { p: pat }) },
+          on: { click: () => cachePost("api/cache/unexclude", { pattern: pat }, () => _t("Removed exclusion {p}.", { p: pat })) } })));
     }
     renderCacheEntries();
   }
@@ -1981,25 +2249,40 @@
   $("cache-exclude-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const pat = $("cache-exclude-input").value.trim();
-    if (!pat) { cacheMsg("Enter a pattern to exclude.", true); return; }
-    cachePost("api/cache/exclude", { pattern: pat }, (r) => { $("cache-exclude-input").value = ""; return "Added exclusion " + pat + (typeof r.dropped === "number" ? "; " + droppedText(r) : "."); });
+    if (!pat) { cacheMsg(_t("Enter a pattern to exclude."), true); return; }
+    cachePost("api/cache/exclude", { pattern: pat }, (r) => { $("cache-exclude-input").value = ""; return _t("Added exclusion {p}", { p: pat }) + (typeof r.dropped === "number" ? "; " + droppedText(r) : "."); });
   });
   $("cache-drop-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const pat = $("cache-drop-input").value.trim();
-    if (!pat) { cacheMsg("Enter a pattern to drop.", true); return; }
-    if (!window.confirm("Drop every cache entry matching “" + pat + "”?")) return;
+    if (!pat) { cacheMsg(_t("Enter a pattern to drop."), true); return; }
+    if (!window.confirm(_t("Drop every cache entry matching “{p}”?", { p: pat }))) return;
     cachePost("api/cache/drop", { pattern: pat }, droppedText);
   });
   $("cache-clear-btn").addEventListener("click", () => {
-    if (!window.confirm("Clear the whole certificate cache? All recorded certificates and their history are deleted.")) return;
-    cachePost("api/cache/clear", {}, (r) => "Cache cleared" + (typeof r.dropped === "number" ? " (" + droppedText(r).replace(/\.$/, "") + ")." : "."));
+    if (!window.confirm(_t("Clear the whole certificate cache? All recorded certificates and their history are deleted."))) return;
+    cachePost("api/cache/clear", {}, (r) => _t("Cache cleared") + (typeof r.dropped === "number" ? " (" + droppedText(r).replace(/\.$/, "") + ")." : "."));
   });
 
   // ------------------------------------------------------------------- init
+  // re-render everything dynamic on a language switch
+  relang.push(() => {
+    for (const c of [$("scan-results"), $("files-results"), $("history-results")]) if (c._result !== undefined) renderResult(c, c._result);
+    for (const c of [$("scan-downloads"), $("files-downloads"), $("history-downloads")]) if (c._dlId) renderDownloads(c, c._dlId);
+    scanJob.refresh();
+    histJob.refresh();
+    if (filesJobId) {
+      api("api/jobs/" + encodeURIComponent(filesJobId) + "?lang=" + encodeURIComponent(LANG))
+        .then((job) => { if (job && job.result) renderResult($("files-results"), job.result); }).catch(() => {});
+    }
+    if (histItems) renderHistory(histItems);
+    if (cacheState.data) renderCache();
+    renderFileList();
+    checkScanExpiry(); checkFilesExpiry();
+  });
   const initial = load("view");
   showView(["scan", "files", "history", "cache", "reference"].includes(initial) ? initial : "scan");
 
   // Exposed for debugging / tests only.
-  window.qcc = { renderResult, certCard, dataTable, computeStats };
+  window.qcc = { renderResult, certCard, dataTable, computeStats, missing: () => Array.from(MISSING).sort(), setLang };
 })();

@@ -122,3 +122,19 @@ func TestCLICacheChangeDetection(t *testing.T) {
 		t.Fatal("--no-cache with cache options should fail")
 	}
 }
+
+func TestCLISwedish(t *testing.T) {
+	p := writeCert(t, 10)
+	var out, errb bytes.Buffer
+	if code := run([]string{"--no-cache", "--lang", "sv", "--no-color", "-f", p}, nil, &out, &errb); code != 0 {
+		t.Fatalf("code %d %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "Certifikatet går ut inom 30 dagar") {
+		t.Fatalf("not Swedish:\n%s", out.String())
+	}
+	out.Reset()
+	run([]string{"--no-cache", "--lang", "sv", "--format", "json", "-f", p}, nil, &out, &errb)
+	if strings.Contains(out.String(), "går ut") {
+		t.Fatal("JSON must stay English")
+	}
+}

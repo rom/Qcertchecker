@@ -83,3 +83,24 @@ func TestAllFormats(t *testing.T) {
 		t.Fatal("unknown format accepted")
 	}
 }
+
+func TestSwedish(t *testing.T) {
+	r := sample()
+	for _, f := range []string{"text", "md", "html"} {
+		var b bytes.Buffer
+		if err := WriteLang(&b, r, f, false, "sv"); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		out := b.String()
+		if !strings.Contains(out, "TLS 1.0 stöds") || !strings.Contains(out, "Sammanfattning") {
+			t.Errorf("%s not translated:\n%.600s", f, out)
+		}
+	}
+	l := Localize(r, "sv-SE")
+	if l.Services[0].Findings[0].Title != "TLS 1.0 stöds" || r.Services[0].Findings[0].Title != "TLS 1.0 supported" {
+		t.Fatal("Localize must translate a copy")
+	}
+	if Localize(r, "en") != r {
+		t.Fatal("English is the identity")
+	}
+}
